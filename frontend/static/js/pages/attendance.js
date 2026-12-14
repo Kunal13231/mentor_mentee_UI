@@ -1,4 +1,3 @@
-
 import { session } from "../core/api.js";
 import { renderSidebar, guardPage } from "../components/navigation.js";
 
@@ -462,6 +461,7 @@ function setupControls() {
 
 // Initialize attendance page
 async function init() {
+    
     if (!token || !session.token) {
         window.location.replace("/login");
         return;
@@ -471,6 +471,8 @@ async function init() {
 
     // Generate dynamic sidebar
     renderSidebar("student");
+     
+initThemeToggle(document.getElementById("theme-toggle"));
 
     // Setup attendance controls
     setupControls();

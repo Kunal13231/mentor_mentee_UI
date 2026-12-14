@@ -1,5 +1,4 @@
 import { session } from "../core/api.js";
-import { renderSidebar, guardPage } from "../components/navigation.js";
 
 const NAV = {
   student: [
