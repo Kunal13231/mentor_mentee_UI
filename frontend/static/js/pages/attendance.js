@@ -472,7 +472,9 @@ async function init() {
     // Generate dynamic sidebar
     renderSidebar("student");
      
-initThemeToggle(document.getElementById("theme-toggle"));
+    initThemeToggle(
+        document.getElementById("theme-toggle")
+    );
 
     // Setup attendance controls
     setupControls();
@@ -506,4 +508,4 @@ initThemeToggle(document.getElementById("theme-toggle"));
     }
 }
 
-init();
+
