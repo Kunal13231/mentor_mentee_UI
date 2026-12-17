@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}My Profile{% endblock %}
+{% block heading %}My Profile{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/student-pages.css') }}">{% endblock %}
+{% block content %}
+<main class="content student-page" data-student-page="profile">
+  <section class="student-hero"><div><span class="welcome-tag">STUDENT ACCOUNT</span><h2>Your profile, in one place.</h2><p>Review your academic details and keep your contact information up to date.</p></div><span class="hero-symbol"><i class="fa-solid fa-user"></i></span></section>
+  <div class="demo-note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Profile details are sample data. Changes are saved to this browser only and do not update a college record.</div>
+  <section class="profile-layout">
+    <aside class="profile-card student-panel">
+      <div class="profile-avatar" id="profile-avatar" aria-hidden="true">AD</div>
+      <h2 id="profile-display-name">Aarav Deshmukh</h2>
+      <p id="profile-display-program">B.Tech · Computer Science</p>
+      <span class="profile-status"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Active student</span>
+      <dl class="profile-facts"><div><dt>Roll number</dt><dd>CS21001</dd></div><div><dt>Year / Division</dt><dd>3rd Year · A</dd></div><div><dt>Mentor</dt><dd>Dr. Meera Kulkarni</dd></div></dl>
+    </aside>
+    <section class="student-panel profile-form-panel">
+      <div class="student-panel-heading"><div><h2>Contact information</h2><p>Only your contact information can be edited in this preview.</p></div></div>
+      <form id="profile-form">
+        <div class="profile-form-grid">
+          <div class="field-group"><label for="profile-name">Full name</label><input id="profile-name" class="form-control" value="Aarav Deshmukh" required maxlength="80"></div>
+          <div class="field-group"><label for="profile-email">College email</label><input id="profile-email" class="form-control" type="email" value="aarav.deshmukh@college.edu" required></div>
+          <div class="field-group"><label for="profile-phone">Mobile number</label><input id="profile-phone" class="form-control" type="tel" value="+91 98765 43210" minlength="8" maxlength="20" required></div>
+          <div class="field-group"><label for="profile-emergency">Emergency contact</label><input id="profile-emergency" class="form-control" type="tel" value="+91 98765 43211" minlength="8" maxlength="20"></div>
+        </div>
+        <div class="profile-actions"><button class="btn btn-primary" type="submit"><i class="fa-regular fa-floppy-disk me-1" aria-hidden="true"></i>Save changes</button><button class="btn btn-outline-secondary" type="reset" id="profile-reset">Discard edits</button><span id="profile-save-status" role="status" aria-live="polite"></span></div>
+      </form>
+    </section>
+  </section>
+  <footer class="student-footer"><span>© 2026 Mentor Mentee Management System</span><span>Student Profile</span></footer>
+</main>
+{% endblock %}
+{% block scripts %}<script type="module" src="{{ url_for('static', filename='js/pages/student-pages.js') }}"></script>{% endblock %}

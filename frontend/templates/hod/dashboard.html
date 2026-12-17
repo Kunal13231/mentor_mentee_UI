@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}HOD Dashboard{% endblock %}
+{% block heading %}HOD Dashboard{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/role-pages.css') }}">{% endblock %}
+{% block content %}
+<main class="content role-dashboard">
+  <section class="role-hero"><div><span class="welcome-tag">DEPARTMENT OVERVIEW</span><h2>Academic progress at a glance.</h2><p>Department-level student, staff and attendance indicators for review and planning.</p></div><span class="hero-symbol"><i class="fa-solid fa-building-columns" aria-hidden="true"></i></span></section>
+  <div class="demo-note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Department figures are illustrative sample data and are not official institutional analytics.</div>
+  <section class="dashboard-metrics" aria-label="Department overview">
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Students</span><strong class="dashboard-metric-value">420</strong><span class="dashboard-metric-note">Across 8 divisions</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Attendance average</span><strong class="dashboard-metric-value">86.4%</strong><span class="dashboard-metric-note">Current term sample</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Below threshold</span><strong class="dashboard-metric-value">28</strong><span class="dashboard-metric-note">Students to review</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Staff members</span><strong class="dashboard-metric-value">32</strong><span class="dashboard-metric-note">Teaching staff sample</span></article>
+  </section>
+  <div class="dashboard-grid">
+    <section class="dashboard-panel"><div class="dashboard-panel-heading"><div><h2>Attendance by division</h2><p>Illustrative cohort summary.</p></div><a class="dashboard-tag" href="/hod/attendance">View details</a></div>
+      <div class="attendance-bars"><div class="attendance-bar-row"><span>CS · A</span><div class="attendance-bar-track"><span style="width:88%"></span></div><strong>88%</strong></div><div class="attendance-bar-row"><span>CS · B</span><div class="attendance-bar-track"><span style="width:79%"></span></div><strong>79%</strong></div><div class="attendance-bar-row"><span>IT · A</span><div class="attendance-bar-track"><span style="width:91%"></span></div><strong>91%</strong></div><div class="attendance-bar-row"><span>IT · B</span><div class="attendance-bar-track"><span style="width:84%"></span></div><strong>84%</strong></div></div>
+    </section>
+    <section class="dashboard-panel"><div class="dashboard-panel-heading"><div><h2>Department actions</h2><p>Items requiring coordination.</p></div><a class="dashboard-tag warn" href="/hod/tasks">Open actions</a></div>
+      <div class="dashboard-list"><div class="dashboard-list-row"><span class="dashboard-list-icon"><i class="fa-solid fa-user-group"></i></span><div class="dashboard-list-copy"><strong>28 students below threshold</strong><span>Coordinate mentor check-ins</span><time>Review this week</time></div></div><div class="dashboard-list-row"><span class="dashboard-list-icon"><i class="fa-solid fa-calendar-days"></i></span><div class="dashboard-list-copy"><strong>Examination duty roster</strong><span>One assignment awaiting review</span><time>Due 20 Dec</time></div></div><div class="dashboard-list-row"><span class="dashboard-list-icon"><i class="fa-solid fa-chart-line"></i></span><div class="dashboard-list-copy"><strong>Term analytics snapshot</strong><span>Sample department trends</span><time>Updated today</time></div></div></div>
+    </section>
+  </div>
+  <section class="dashboard-quicklinks" aria-label="HOD shortcuts"><a class="dashboard-quicklink" href="/hod/students"><i class="fa-solid fa-users"></i>Students</a><a class="dashboard-quicklink" href="/hod/staff"><i class="fa-solid fa-user-tie"></i>Staff directory</a><a class="dashboard-quicklink" href="/hod/analytics"><i class="fa-solid fa-chart-line"></i>Analytics</a><a class="dashboard-quicklink" href="/hod/reports"><i class="fa-solid fa-file-lines"></i>Reports</a></section>
+  <footer class="role-footer"><span>© 2026 Mentor Mentee Management System</span><span>HOD · Sample overview</span></footer>
+</main>
+{% endblock %}

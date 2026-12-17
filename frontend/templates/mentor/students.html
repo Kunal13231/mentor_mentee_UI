@@ -6,7 +6,9 @@
   My Students
 {% endblock %}
 {% block content %}
-  <div class="panel" id="students-table"></div>
+  <main class="content">
+    <section class="panel" id="students-table"></section>
+  </main>
 {% endblock %}
 {% block scripts %}
   <script type="module" src="{{ url_for('static', filename='js/pages/mentor-students.js') }}"></script>

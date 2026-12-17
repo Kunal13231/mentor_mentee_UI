@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Mentor Dashboard{% endblock %}
+{% block heading %}Mentor Dashboard{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/role-pages.css') }}">{% endblock %}
+{% block content %}
+<main class="content role-dashboard">
+  <section class="role-hero"><div><span class="welcome-tag">MENTOR PORTAL</span><h2>Guide progress with confidence.</h2><p>Your mentees, attendance signals and follow-ups for the current academic term.</p></div><span class="hero-symbol"><i class="fa-solid fa-user-tie" aria-hidden="true"></i></span></section>
+  <div class="demo-note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Sample overview for interface preview. Attendance and follow-up figures are illustrative.</div>
+  <section class="dashboard-metrics" aria-label="Mentor overview">
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Assigned mentees</span><strong class="dashboard-metric-value">26</strong><span class="dashboard-metric-note">Across two divisions</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Average attendance</span><strong class="dashboard-metric-value">82%</strong><span class="dashboard-metric-note">Current term sample</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Needs a check-in</span><strong class="dashboard-metric-value">3</strong><span class="dashboard-metric-note">Below 75% threshold</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Open follow-ups</span><strong class="dashboard-metric-value">6</strong><span class="dashboard-metric-note">3 due this week</span></article>
+  </section>
+  <div class="dashboard-grid">
+    <section class="dashboard-panel"><div class="dashboard-panel-heading"><div><h2>Attendance by subject</h2><p>Review class-level signals with your mentees.</p></div><a class="dashboard-tag" href="/mentor/attendance">View attendance</a></div>
+      <div class="attendance-bars"><div class="attendance-bar-row"><span>DBMS</span><div class="attendance-bar-track"><span style="width:88%"></span></div><strong>88%</strong></div><div class="attendance-bar-row"><span>Artificial Intelligence</span><div class="attendance-bar-track"><span style="width:79%"></span></div><strong>79%</strong></div><div class="attendance-bar-row"><span>Networks</span><div class="attendance-bar-track"><span style="width:71%"></span></div><strong>71%</strong></div><div class="attendance-bar-row"><span>Software Eng.</span><div class="attendance-bar-track"><span style="width:86%"></span></div><strong>86%</strong></div></div>
+    </section>
+    <section class="dashboard-panel"><div class="dashboard-panel-heading"><div><h2>Upcoming follow-ups</h2><p>Recent mentee actions to review.</p></div><a class="dashboard-tag warn" href="/mentor/tasks">Open tasks</a></div>
+      <div class="dashboard-list"><div class="dashboard-list-row"><span class="dashboard-list-icon"><i class="fa-solid fa-user-clock"></i></span><div class="dashboard-list-copy"><strong>Rahul Patil · Check-in</strong><span>Attendance action plan</span><time>Due 18 Dec</time></div></div><div class="dashboard-list-row"><span class="dashboard-list-icon"><i class="fa-solid fa-file-circle-check"></i></span><div class="dashboard-list-copy"><strong>Sneha Kulkarni · Review</strong><span>Mini project abstract</span><time>Due 20 Dec</time></div></div><div class="dashboard-list-row"><span class="dashboard-list-icon"><i class="fa-solid fa-bell"></i></span><div class="dashboard-list-copy"><strong>2 meeting requests</strong><span>New mentee updates</span><time>Today</time></div></div></div>
+    </section>
+  </div>
+  <section class="dashboard-quicklinks" aria-label="Mentor shortcuts"><a class="dashboard-quicklink" href="/mentor/students"><i class="fa-solid fa-users"></i>My students</a><a class="dashboard-quicklink" href="/mentor/instructions"><i class="fa-solid fa-bullhorn"></i>Share an instruction</a><a class="dashboard-quicklink" href="/mentor/broadcast"><i class="fa-solid fa-tower-broadcast"></i>Compose broadcast</a><a class="dashboard-quicklink" href="/mentor/reports"><i class="fa-solid fa-file-lines"></i>Review reports</a></section>
+  <footer class="role-footer"><span>© 2026 Mentor Mentee Management System</span><span>Mentor · Sample overview</span></footer>
+</main>
+{% endblock %}

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Staff Dashboard{% endblock %}
+{% block heading %}Staff Dashboard{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/role-pages.css') }}">{% endblock %}
+{% block content %}
+<main class="content role-dashboard">
+  <section class="role-hero"><div><span class="welcome-tag">STAFF PORTAL</span><h2>Your department, in sync.</h2><p>A practical overview of assigned sessions, academic duties and updates for today.</p></div><span class="hero-symbol"><i class="fa-solid fa-clipboard-check" aria-hidden="true"></i></span></section>
+  <div class="demo-note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Sample work queue for interface preview. No attendance has been recorded by this page.</div>
+  <section class="dashboard-metrics" aria-label="Staff overview">
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Sessions today</span><strong class="dashboard-metric-value">4</strong><span class="dashboard-metric-note">Across your timetable</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Attendance coverage</span><strong class="dashboard-metric-value">92%</strong><span class="dashboard-metric-note">Sample week data</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Tasks assigned</span><strong class="dashboard-metric-value">7</strong><span class="dashboard-metric-note">2 due this week</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Unread notices</span><strong class="dashboard-metric-value">3</strong><span class="dashboard-metric-note">Department updates</span></article>
+  </section>
+  <div class="dashboard-grid">
+    <section class="dashboard-panel"><div class="dashboard-panel-heading"><div><h2>Today’s schedule</h2><p>Example teaching and coordination blocks.</p></div><a class="dashboard-tag" href="/staff/attendance">Attendance</a></div>
+      <div class="dashboard-list"><div class="dashboard-list-row"><span class="dashboard-list-icon"><i class="fa-regular fa-clock"></i></span><div class="dashboard-list-copy"><strong>09:00 · Database Systems</strong><span>CS · Division A · Room 204</span><time>Attendance record available in preview</time></div></div><div class="dashboard-list-row"><span class="dashboard-list-icon"><i class="fa-regular fa-clock"></i></span><div class="dashboard-list-copy"><strong>11:00 · Computer Networks Lab</strong><span>CS · Laboratory 2</span><time>Practical session</time></div></div><div class="dashboard-list-row"><span class="dashboard-list-icon"><i class="fa-solid fa-users"></i></span><div class="dashboard-list-copy"><strong>14:00 · Department coordination</strong><span>Academic block · Meeting room</span><time>Staff coordination</time></div></div></div>
+    </section>
+    <section class="dashboard-panel"><div class="dashboard-panel-heading"><div><h2>Priority tasks</h2><p>Work that needs a follow-up soon.</p></div><a class="dashboard-tag warn" href="/staff/tasks">View tasks</a></div>
+      <div class="dashboard-list"><div class="dashboard-list-row"><span class="dashboard-list-icon"><i class="fa-solid fa-list-check"></i></span><div class="dashboard-list-copy"><strong>Prepare examination room list</strong><span>Academic Office</span><time>Due 19 Dec · Open</time></div></div><div class="dashboard-list-row"><span class="dashboard-list-icon"><i class="fa-solid fa-file-arrow-up"></i></span><div class="dashboard-list-copy"><strong>Submit weekly attendance summary</strong><span>Computer Science</span><time>Due 20 Dec · In progress</time></div></div></div>
+    </section>
+  </div>
+  <section class="dashboard-quicklinks" aria-label="Staff shortcuts"><a class="dashboard-quicklink" href="/staff/attendance"><i class="fa-solid fa-calendar-check"></i>Review attendance</a><a class="dashboard-quicklink" href="/staff/tasks"><i class="fa-solid fa-list-check"></i>My tasks</a><a class="dashboard-quicklink" href="/staff/notifications"><i class="fa-solid fa-bell"></i>Department notices</a><a class="dashboard-quicklink" href="/staff/attendance"><i class="fa-solid fa-clock"></i>Today’s sessions</a></section>
+  <footer class="role-footer"><span>© 2026 Mentor Mentee Management System</span><span>Staff · Sample overview</span></footer>
+</main>
+{% endblock %}

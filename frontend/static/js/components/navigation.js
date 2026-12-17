@@ -30,22 +30,18 @@ const NAV = {
 
 // Client-side guard is for UX only; every endpoint enforces roles on the server.
 export function guardPage(requiredRole) {
-  if (!session.token) return window.location.replace("/login");
-  if (session.role !== requiredRole) window.location.replace(`/${session.role}/dashboard`);
-}
-
-async function init() {
-    guardPage("student");
-    renderSidebar("student");
-
-    setupControls();
-
-    // बाकीचा तुझा existing code इथेच ठेवा
+  if (!session.token || !session.role) {
+    session.clear();
+    return window.location.replace("/login");
+  }
+  if (session.role !== requiredRole) return window.location.replace(`/${session.role}/dashboard`);
 }
 
 export function renderSidebar(role) {
   const links = NAV[role].map(([label, href, icon]) => {
-    const current = window.location.pathname === href ? ' aria-current="page"' : "";
+    const path = window.location.pathname;
+    const detailPage = role === "mentor" && href === "/mentor/students" && path.startsWith("/mentor/student/");
+    const current = path === href || detailPage ? ' aria-current="page"' : "";
     return `<a href="${href}"${current}><span class="nav-ico"><i class="fa-solid ${icon}" aria-hidden="true"></i></span><span class="nav-text">${label}</span></a>`;
   });
   document.getElementById("sidebar").innerHTML =

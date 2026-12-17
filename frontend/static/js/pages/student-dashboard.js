@@ -443,9 +443,21 @@ let attendanceChart = null;
 function attendanceBarChart(canvas, items, threshold) {
 
     if (typeof Chart === "undefined") {
-
-        throw new Error("Chart.js library could not be loaded.");
-
+        const chart = document.createElement("div");
+        chart.className = "fallback-chart";
+        chart.setAttribute("role", "img");
+        chart.setAttribute("aria-label", "Subject-wise attendance chart");
+        chart.innerHTML = items.map(item => {
+            const percentage = Math.max(0, Math.min(100, Number(item.percentage) || 0));
+            const low = percentage < threshold ? " is-low" : "";
+            return `<div class="fallback-chart-row${low}">
+                <span>${escapeHtml(item.subject)}</span>
+                <div class="fallback-chart-track"><span style="width:${percentage}%"></span></div>
+                <strong>${percentage}%</strong>
+            </div>`;
+        }).join("");
+        canvas.replaceWith(chart);
+        return null;
     }
 
     if (attendanceChart) {

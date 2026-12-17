@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Instructions{% endblock %}
+{% block heading %}Instructions{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/student-pages.css') }}">{% endblock %}
+{% block content %}
+<main class="content student-page" data-student-page="instructions">
+  <section class="student-hero"><div><span class="welcome-tag">STUDENT GUIDANCE</span><h2>Stay informed and ready.</h2><p>Important academic guidance and reminders shared by your department and mentor.</p></div><span class="hero-symbol"><i class="fa-solid fa-bullhorn"></i></span></section>
+  <div class="demo-note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Sample instructions for interface preview. Official notices will appear when connected to the college system.</div>
+  <section class="student-panel">
+    <div class="student-panel-heading"><div><h2>Latest instructions</h2><p>Review the latest guidance for your academic work.</p></div><label class="search-control"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><span class="visually-hidden">Search instructions</span><input id="instruction-search" type="search" placeholder="Search instructions" aria-label="Search instructions"></label></div>
+    <div class="filter-row" role="group" aria-label="Filter instructions">
+      <button class="filter-chip is-active" type="button" data-instruction-filter="all">All</button>
+      <button class="filter-chip" type="button" data-instruction-filter="academic">Academic</button>
+      <button class="filter-chip" type="button" data-instruction-filter="department">Department</button>
+      <button class="filter-chip" type="button" data-instruction-filter="mentor">Mentor</button>
+    </div>
+    <div id="instruction-list" class="instruction-list" aria-live="polite"></div>
+  </section>
+  <footer class="student-footer"><span>© 2026 Mentor Mentee Management System</span><span>Student Instructions</span></footer>
+</main>
+{% endblock %}
+{% block scripts %}<script type="module" src="{{ url_for('static', filename='js/pages/student-pages.js') }}"></script>{% endblock %}

@@ -1,18 +1,10 @@
 import { session } from "../core/api.js";
-import { renderSidebar, guardPage } from "../components/navigation.js";
 
 const API_BASE = "";
-const TOKEN_KEY = "ms.token";
-const ROLE_KEY = "ms.role";
-
-const token =
-    localStorage.getItem(TOKEN_KEY) ||
-    sessionStorage.getItem(TOKEN_KEY);
 
 const $ = (id) => document.getElementById(id);
 
 let attendanceRecords = [];
-let subjectChart = null;
 let displayedMonth = new Date();
 let selectedDate = null;
 
@@ -31,14 +23,9 @@ function escapeHTML(value) {
 
 // API GET request
 async function apiGet(path) {
-    const currentToken =
-        session.token ||
-        localStorage.getItem(TOKEN_KEY) ||
-        sessionStorage.getItem(TOKEN_KEY);
-
     const response = await fetch(`${API_BASE}${path}`, {
         headers: {
-            Authorization: `Bearer ${currentToken}`,
+            Authorization: `Bearer ${session.token}`,
             Accept: "application/json"
         }
     });
@@ -96,14 +83,6 @@ function renderStats(summary) {
 
 // Render subject chart
 function renderSubjects(subjects = []) {
-    const labels = subjects.map(
-        item => item.subject || "Subject"
-    );
-
-    const values = subjects.map(
-        item => Number(item.percentage ?? 0)
-    );
-
     $("subject-list").innerHTML = subjects.length
         ? subjects.map(item => {
             const pct = Math.max(
@@ -125,85 +104,6 @@ function renderSubjects(subjects = []) {
         }).join("")
         : `<div class="table-state">No subject data available.</div>`;
 
-    if (subjectChart) {
-        subjectChart.destroy();
-        subjectChart = null;
-    }
-
-    if (window.Chart && labels.length) {
-        subjectChart = new Chart(
-            $("attendance-subject-chart"),
-            {
-                type: "bar",
-
-                data: {
-                    labels,
-
-                    datasets: [{
-                        data: values,
-
-                        backgroundColor: [
-                            "#347df3",
-                            "#5b9bfa",
-                            "#7caffb",
-                            "#9ac4ff",
-                            "#8a78e8"
-                        ],
-
-                        borderRadius: 8,
-                        maxBarThickness: 34
-                    }]
-                },
-
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-
-                    plugins: {
-                        legend: {
-                            display: false
-                        },
-
-                        tooltip: {
-                            callbacks: {
-                                label: ctx =>
-                                    `${ctx.raw}% attendance`
-                            }
-                        }
-                    },
-
-                    scales: {
-                        y: {
-                            beginAtZero: true,
-                            max: 100,
-
-                            ticks: {
-                                stepSize: 20,
-                                callback: value => `${value}%`
-                            },
-
-                            grid: {
-                                color: "rgba(130,145,175,.16)"
-                            }
-                        },
-
-                        x: {
-                            grid: {
-                                display: false
-                            },
-
-                            ticks: {
-                                color: "#7f8ba6",
-                                font: {
-                                    size: 10
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        );
-    }
 }
 
 
@@ -435,46 +335,16 @@ function setupControls() {
         renderHistory
     );
 
-    $("theme-toggle")?.addEventListener("click", () => {
-        const next =
-            document.documentElement.dataset.theme === "dark"
-                ? "light"
-                : "dark";
-
-        document.documentElement.dataset.theme = next;
-
-        localStorage.setItem("ms.theme", next);
-
-        const icon = $("theme-toggle").querySelector("i");
-
-        if (icon) {
-            icon.className =
-                `fa-solid ${
-                    next === "dark"
-                        ? "fa-sun"
-                        : "fa-moon"
-                }`;
-        }
-    });
 }
 
 
 // Initialize attendance page
 async function init() {
     
-    if (!token || !session.token) {
+    if (!session.token) {
         window.location.replace("/login");
         return;
     }
-
-    guardPage("student");
-
-    // Generate dynamic sidebar
-    renderSidebar("student");
-     
-    initThemeToggle(
-        document.getElementById("theme-toggle")
-    );
 
     // Setup attendance controls
     setupControls();
@@ -508,4 +378,5 @@ async function init() {
     }
 }
 
+init();
 

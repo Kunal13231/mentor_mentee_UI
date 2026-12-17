@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}{{ student.full_name }}{% endblock %}
+{% block heading %}Mentee overview{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/role-pages.css') }}">{% endblock %}
+{% block content %}
+<main class="content role-dashboard">
+  <section class="role-hero"><div><span class="welcome-tag">MENTEE RECORD · SAMPLE</span><h2>{{ student.full_name }}</h2><p>{{ student.roll_no }} · Division {{ student.division }} · Computer Science</p></div><span class="hero-symbol"><i class="fa-solid fa-user-graduate" aria-hidden="true"></i></span></section>
+  <div class="demo-note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i>This student profile uses sample data. Official student records are not connected in this preview.</div>
+  <section class="dashboard-metrics" aria-label="Mentee summary">
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Attendance</span><strong class="dashboard-metric-value">{{ student.attendance }}%</strong><span class="dashboard-metric-note">Sample current-term value</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Roll number</span><strong class="dashboard-metric-value">{{ student.roll_no }}</strong><span class="dashboard-metric-note">Computer Science</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Division</span><strong class="dashboard-metric-value">{{ student.division }}</strong><span class="dashboard-metric-note">Assigned mentor group</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Follow-up</span><strong class="dashboard-metric-value">{{ "Review" if student.attendance < 75 else "On track" }}</strong><span class="dashboard-metric-note">Based on sample threshold</span></article>
+  </section>
+  <section class="dashboard-quicklinks" aria-label="Mentee actions"><a class="dashboard-quicklink" href="/mentor/students"><i class="fa-solid fa-arrow-left"></i>Back to my students</a><a class="dashboard-quicklink" href="/mentor/attendance"><i class="fa-solid fa-calendar-check"></i>Review attendance</a><a class="dashboard-quicklink" href="/mentor/tasks"><i class="fa-solid fa-list-check"></i>Follow-up tasks</a><a class="dashboard-quicklink" href="/mentor/broadcast"><i class="fa-solid fa-message"></i>Send an update</a></section>
+</main>
+{% endblock %}

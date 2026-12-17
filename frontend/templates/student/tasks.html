@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Tasks{% endblock %}
+{% block heading %}Tasks{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/student-pages.css') }}">{% endblock %}
+{% block content %}
+<main class="content student-page" data-student-page="tasks">
+  <section class="student-hero"><div><span class="welcome-tag">ACADEMIC WORKSPACE</span><h2>Plan your next steps.</h2><p>Keep track of academic work, deadlines and progress in one place.</p></div><span class="hero-symbol"><i class="fa-solid fa-list-check"></i></span></section>
+  <div class="demo-note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Tasks are sample records. Completion changes are saved in this browser only and are not submitted to a backend.</div>
+  <section class="task-summary" aria-label="Task summary">
+    <article class="student-stat"><span>Open tasks</span><strong id="task-open-count">—</strong><i class="fa-regular fa-folder-open"></i></article>
+    <article class="student-stat"><span>Due soon</span><strong id="task-due-count">—</strong><i class="fa-regular fa-clock"></i></article>
+    <article class="student-stat"><span>Completed</span><strong id="task-done-count">—</strong><i class="fa-regular fa-circle-check"></i></article>
+  </section>
+  <section class="student-panel">
+    <div class="student-panel-heading"><div><h2>My tasks</h2><p>Mark work complete as you progress.</p></div><label class="search-control"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><span class="visually-hidden">Search tasks</span><input id="task-search" type="search" placeholder="Search tasks" aria-label="Search tasks"></label></div>
+    <div class="filter-row" role="group" aria-label="Filter tasks">
+      <button class="filter-chip is-active" type="button" data-task-filter="all">All</button>
+      <button class="filter-chip" type="button" data-task-filter="open">Open</button>
+      <button class="filter-chip" type="button" data-task-filter="due">Due soon</button>
+      <button class="filter-chip" type="button" data-task-filter="completed">Completed</button>
+    </div>
+    <div id="task-list" class="task-list" aria-live="polite"><div class="student-empty"><span class="loading-spinner"></span>Loading your tasks…</div></div>
+  </section>
+  <footer class="student-footer"><span>© 2026 Mentor Mentee Management System</span><span>Student Tasks</span></footer>
+</main>
+{% endblock %}
+{% block scripts %}<script type="module" src="{{ url_for('static', filename='js/pages/student-pages.js') }}"></script>{% endblock %}

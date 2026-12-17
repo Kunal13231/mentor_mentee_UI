@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Notifications{% endblock %}
+{% block heading %}Notifications{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/student-pages.css') }}">{% endblock %}
+{% block content %}
+<main class="content student-page" data-student-page="notifications">
+  <section class="student-hero"><div><span class="welcome-tag">YOUR UPDATES</span><h2>Nothing important slips by.</h2><p>Announcements and reminders from your college, department and mentor.</p></div><span class="hero-symbol"><i class="fa-solid fa-bell"></i></span></section>
+  <div class="demo-note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Sample notifications are shown. Read and archive actions are stored in this browser only.</div>
+  <section class="student-panel">
+    <div class="student-panel-heading"><div><h2>Inbox <span class="count-pill" id="notification-unread-count">0 unread</span></h2><p>Keep up with recent academic updates.</p></div><button class="btn btn-outline-secondary btn-sm" type="button" id="mark-all-read"><i class="fa-solid fa-check-double me-1" aria-hidden="true"></i>Mark all read</button></div>
+    <div class="filter-row" role="group" aria-label="Filter notifications">
+      <button class="filter-chip is-active" type="button" data-notification-filter="all">All</button>
+      <button class="filter-chip" type="button" data-notification-filter="unread">Unread</button>
+      <button class="filter-chip" type="button" data-notification-filter="read">Read</button>
+    </div>
+    <div id="notification-list" class="notification-list" aria-live="polite"><div class="student-empty"><span class="loading-spinner"></span>Loading notifications…</div></div>
+  </section>
+  <footer class="student-footer"><span>© 2026 Mentor Mentee Management System</span><span>Student Notifications</span></footer>
+</main>
+{% endblock %}
+{% block scripts %}<script type="module" src="{{ url_for('static', filename='js/pages/student-pages.js') }}"></script>{% endblock %}

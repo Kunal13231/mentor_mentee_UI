@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Admin Dashboard{% endblock %}
+{% block heading %}Admin Dashboard{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/role-pages.css') }}">{% endblock %}
+{% block content %}
+<main class="content role-dashboard">
+  <section class="role-hero"><div><span class="welcome-tag">SYSTEM ADMINISTRATION</span><h2>Keep the campus workspace running.</h2><p>A clear snapshot of accounts, role coverage and recent system activity.</p></div><span class="hero-symbol"><i class="fa-solid fa-sliders" aria-hidden="true"></i></span></section>
+  <div class="demo-note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Administrative values and events are sample data. This preview does not change accounts, devices or system configuration.</div>
+  <section class="dashboard-metrics" aria-label="System overview">
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Sample accounts</span><strong class="dashboard-metric-value">248</strong><span class="dashboard-metric-note">Across all roles</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Roles configured</span><strong class="dashboard-metric-value">5</strong><span class="dashboard-metric-note">Role-based navigation</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Devices online</span><strong class="dashboard-metric-value">7 / 8</strong><span class="dashboard-metric-note">Sample inventory only</span></article>
+    <article class="dashboard-metric"><span class="dashboard-metric-label">Review alerts</span><strong class="dashboard-metric-value">3</strong><span class="dashboard-metric-note">Sample notices</span></article>
+  </section>
+  <div class="dashboard-grid">
+    <section class="dashboard-panel"><div class="dashboard-panel-heading"><div><h2>Recent activity</h2><p>Illustrative events from the preview environment.</p></div><a class="dashboard-tag" href="/admin/audit">Audit log</a></div>
+      <div class="dashboard-list"><div class="dashboard-list-row"><span class="dashboard-list-icon"><i class="fa-solid fa-right-to-bracket"></i></span><div class="dashboard-list-copy"><strong>Successful sign-in</strong><span>admin@college.edu</span><time>Today · 09:10</time></div><span class="dashboard-tag">Success</span></div><div class="dashboard-list-row"><span class="dashboard-list-icon"><i class="fa-solid fa-user-gear"></i></span><div class="dashboard-list-copy"><strong>Role assignment updated</strong><span>Academic Office</span><time>Yesterday · 16:42</time></div><span class="dashboard-tag">Logged</span></div><div class="dashboard-list-row"><span class="dashboard-list-icon"><i class="fa-solid fa-triangle-exclamation"></i></span><div class="dashboard-list-copy"><strong>Device service reminder</strong><span>MAIN-GATE-01</span><time>Yesterday · 08:04</time></div><span class="dashboard-tag warn">Review</span></div></div>
+    </section>
+    <section class="dashboard-panel"><div class="dashboard-panel-heading"><div><h2>Account distribution</h2><p>Sample user directory by role.</p></div><a class="dashboard-tag" href="/admin/users">Manage users</a></div>
+      <div class="attendance-bars"><div class="attendance-bar-row"><span>Students</span><div class="attendance-bar-track"><span style="width:100%"></span></div><strong>420</strong></div><div class="attendance-bar-row"><span>Mentors</span><div class="attendance-bar-track"><span style="width:35%"></span></div><strong>26</strong></div><div class="attendance-bar-row"><span>Staff</span><div class="attendance-bar-track"><span style="width:52%"></span></div><strong>54</strong></div><div class="attendance-bar-row"><span>Admins</span><div class="attendance-bar-track"><span style="width:8%"></span></div><strong>4</strong></div></div>
+    </section>
+  </div>
+  <section class="dashboard-quicklinks" aria-label="Admin shortcuts"><a class="dashboard-quicklink" href="/admin/users"><i class="fa-solid fa-users-gear"></i>User accounts</a><a class="dashboard-quicklink" href="/admin/students"><i class="fa-solid fa-users"></i>Student directory</a><a class="dashboard-quicklink" href="/admin/devices"><i class="fa-solid fa-fingerprint"></i>Device inventory</a><a class="dashboard-quicklink" href="/admin/settings"><i class="fa-solid fa-gear"></i>System settings</a></section>
+  <footer class="role-footer"><span>© 2026 Mentor Mentee Management System</span><span>Admin · Sample overview</span></footer>
+</main>
+{% endblock %}

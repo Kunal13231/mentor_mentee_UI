@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Account help · Mentor Mentee System</title>
+  <script>document.documentElement.dataset.theme = localStorage.getItem("ms.theme") || "light";</script>
+  <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='web_favicon.ico') }}">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.3/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" rel="stylesheet">
+  <link href="{{ url_for('static', filename='css/app.css') }}" rel="stylesheet">
+</head>
+<body>
+  <main class="auth-page">
+    <button class="btn btn-outline-secondary btn-icon theme-fab" id="theme-toggle" type="button" aria-label="Toggle theme"></button>
+    <section class="auth-card panel">
+      <div class="brand"><img src="{{ url_for('static', filename='web_favicon.png') }}" alt="Mentor Mentee Logo" class="brand-logo"><span>Mentor Mentee</span></div>
+      <form id="account-help-form">
+        <h1 class="auth-title">Account help</h1>
+        <p class="text-muted mb-3">Enter your college email to see account recovery guidance.</p>
+        <div class="mb-3"><label for="help-email" class="form-label">College email</label><input id="help-email" class="form-control" type="email" autocomplete="email" required></div>
+        <div id="account-help-message" class="alert alert-info d-none" role="status" aria-live="polite"></div>
+        <button class="btn btn-primary w-100" type="submit">Continue</button>
+        <a href="/login" class="btn btn-outline-secondary w-100 mt-2">Back to sign in</a>
+      </form>
+    </section>
+  </main>
+  <script type="module" src="{{ url_for('static', filename='js/pages/account-help.js') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='js/components/theme.js') }}"></script>
+</body>
+</html>
