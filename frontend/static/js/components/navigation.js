@@ -5,26 +5,31 @@ const NAV = {
     ["Dashboard", "/student/dashboard", "fa-gauge"], ["My Attendance", "/student/attendance", "fa-calendar-check"],
     ["Instructions", "/student/instructions", "fa-bullhorn"], ["Tasks", "/student/tasks", "fa-list-check"],
     ["Notifications", "/student/notifications", "fa-bell"], ["Profile", "/student/profile", "fa-user"],
+    ["Security", "/student/security", "fa-key"],
   ],
   mentor: [
     ["Dashboard", "/mentor/dashboard", "fa-gauge"], ["My Students", "/mentor/students", "fa-users"],
     ["Attendance", "/mentor/attendance", "fa-calendar-check"], ["Instructions", "/mentor/instructions", "fa-bullhorn"],
     ["Broadcast", "/mentor/broadcast", "fa-tower-broadcast"], ["Tasks", "/mentor/tasks", "fa-list-check"],
     ["Notifications", "/mentor/notifications", "fa-bell"], ["Reports", "/mentor/reports", "fa-file-lines"],
+    ["Security", "/mentor/security", "fa-key"],
   ],
   staff: [
     ["Dashboard", "/staff/dashboard", "fa-gauge"], ["Attendance", "/staff/attendance", "fa-calendar-check"],
     ["My Tasks", "/staff/tasks", "fa-list-check"], ["Notifications", "/staff/notifications", "fa-bell"],
+    ["Security", "/staff/security", "fa-key"],
   ],
   hod: [
     ["Dashboard", "/hod/dashboard", "fa-gauge"], ["Students", "/hod/students", "fa-users"], ["Staff", "/hod/staff", "fa-user-tie"],
     ["Attendance", "/hod/attendance", "fa-calendar-check"], ["Tasks", "/hod/tasks", "fa-list-check"],
     ["Analytics", "/hod/analytics", "fa-chart-line"], ["Reports", "/hod/reports", "fa-file-lines"],
+    ["Security", "/hod/security", "fa-key"],
   ],
   admin: [
     ["Dashboard", "/admin/dashboard", "fa-gauge"], ["Users", "/admin/users", "fa-users-gear"], ["Students", "/admin/students", "fa-users"],
     ["Mentors", "/admin/mentors", "fa-user-group"], ["Staff", "/admin/staff", "fa-user-tie"],
     ["Devices", "/admin/devices", "fa-fingerprint"], ["System Settings", "/admin/settings", "fa-gear"], ["Audit Logs", "/admin/audit", "fa-clipboard-list"],
+    ["Security", "/admin/security", "fa-key"],
   ],
 };
 

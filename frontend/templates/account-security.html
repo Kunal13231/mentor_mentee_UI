@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Change Password{% endblock %}
+{% block heading %}Change Password{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/role-pages.css') }}">{% endblock %}
+{% block content %}
+<main class="content workspace-page">
+  <section class="role-hero">
+    <div><span class="welcome-tag">ACCOUNT SECURITY</span><h2>Keep your account secure.</h2><p>Confirm your current password before choosing a new one.</p></div>
+    <span class="hero-symbol"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i></span>
+  </section>
+  <section class="workspace-panel security-panel">
+    <div class="workspace-heading"><div><h2>Update password</h2><p>Use 12–128 characters. You will need to sign in again after the update.</p></div></div>
+    <div id="password-change-message" class="d-none" role="status" aria-live="polite"></div>
+    <form id="password-change-form" class="security-form">
+      <label for="current-password">Current password</label>
+      <input id="current-password" class="form-control" type="password" autocomplete="current-password" required>
+      <label for="new-password">New password</label>
+      <input id="new-password" class="form-control" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+      <label for="confirm-password">Confirm new password</label>
+      <input id="confirm-password" class="form-control" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+      <button id="password-change-submit" class="btn btn-primary" type="submit"><i class="fa-solid fa-key me-1" aria-hidden="true"></i>Update password</button>
+    </form>
+  </section>
+  <footer class="role-footer"><span>© 2026 Mentor Mentee Management System</span><span>{{ role|title }} · Account security</span></footer>
+</main>
+{% endblock %}
+{% block scripts %}<script type="module" src="{{ url_for('static', filename='js/pages/account-security.js') }}"></script>{% endblock %}

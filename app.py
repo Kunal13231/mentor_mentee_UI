@@ -1,5 +1,20 @@
-from flask import Flask, jsonify, redirect, render_template, request
-from datetime import date, timedelta
+import hashlib
+import hmac
+import os
+from datetime import date, datetime, timedelta, timezone
+
+import click
+from dotenv import load_dotenv
+from flask import Flask, g, jsonify, redirect, render_template, request
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from sqlalchemy import URL, func
+from sqlalchemy.exc import IntegrityError
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from extensions import db, migrate
+
+load_dotenv()
+
 ROLES = ("student", "mentor", "staff", "hod", "admin")
 LOW_ATTENDANCE_THRESHOLD = 75
 
@@ -16,16 +31,58 @@ BUILT_PAGES = {
     ("hod", "dashboard"): "hod/dashboard.html",
     ("admin", "dashboard"): "admin/dashboard.html",
 }
+for role in ROLES:
+    BUILT_PAGES[(role, "security")] = "account-security.html"
 
 ROLE_PAGES = {
-    "student": {"dashboard", "attendance", "instructions", "tasks", "notifications", "profile"},
-    "mentor": {"dashboard", "students", "attendance", "instructions", "broadcast", "tasks", "notifications", "reports"},
-    "staff": {"dashboard", "attendance", "tasks", "notifications"},
-    "hod": {"dashboard", "students", "staff", "attendance", "tasks", "analytics", "reports"},
-    "admin": {"dashboard", "users", "students", "mentors", "staff", "devices", "settings", "audit"},
+    "student": {"dashboard", "attendance", "instructions", "tasks", "notifications", "profile", "security"},
+    "mentor": {"dashboard", "students", "attendance", "instructions", "broadcast", "tasks", "notifications", "reports", "security"},
+    "staff": {"dashboard", "attendance", "tasks", "notifications", "security"},
+    "hod": {"dashboard", "students", "staff", "attendance", "tasks", "analytics", "reports", "security"},
+    "admin": {"dashboard", "users", "students", "mentors", "staff", "devices", "settings", "audit", "security"},
 }
 
 app = Flask(__name__, template_folder="frontend/templates", static_folder="frontend/static")
+database_url = os.getenv("DATABASE_URL")
+if not database_url:
+    required_database_settings = (
+        "MYSQL_HOST",
+        "MYSQL_PORT",
+        "MYSQL_DATABASE",
+        "MYSQL_USER",
+        "MYSQL_PASSWORD",
+    )
+    missing_database_settings = [
+        setting for setting in required_database_settings if not os.getenv(setting)
+    ]
+    if missing_database_settings:
+        missing = ", ".join(missing_database_settings)
+        raise RuntimeError(
+            "Database configuration is incomplete. Set these values in the local "
+            f".env file or provide DATABASE_URL: {missing}"
+        )
+
+    database_url = URL.create(
+        "mysql+mysqlconnector",
+        username=os.environ["MYSQL_USER"],
+        password=os.environ["MYSQL_PASSWORD"],
+        host=os.environ["MYSQL_HOST"],
+        port=int(os.environ["MYSQL_PORT"]),
+        database=os.environ["MYSQL_DATABASE"],
+        query={"charset": "utf8mb4"},
+    ).render_as_string(hide_password=False)
+
+app.config.update(
+    SECRET_KEY=os.getenv("SESSION_SECRET"),
+    SQLALCHEMY_DATABASE_URI=database_url,
+    SQLALCHEMY_TRACK_MODIFICATIONS=False,
+    SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True},
+)
+db.init_app(app)
+migrate.init_app(app, db)
+
+# Register model metadata for Flask-Migrate without changing the existing mock APIs.
+import models  # noqa: F401, E402
 
 
 # ---------------------------------------------------------------- pages
@@ -96,21 +153,370 @@ def _fail(message, code, status):
     return jsonify({"success": False, "message": message, "error_code": code}), status
 
 
+ACCESS_TOKEN_MAX_AGE = 60 * 60
+SIGNED_API_PATHS = {
+    "/api/admin/users",
+    "/api/admin/account-options",
+    "/api/auth/change-password",
+}
+
+
+def _access_token_serializer():
+    secret = app.config.get("SECRET_KEY")
+    if not secret:
+        raise RuntimeError("Set SESSION_SECRET in the local .env before using database accounts.")
+    return URLSafeTimedSerializer(secret, salt="mentor-mentee-access-v1")
+
+
+def _password_is_valid(password):
+    return isinstance(password, str) and 12 <= len(password) <= 128
+
+
+def _make_access_token(user):
+    credential_fingerprint = hashlib.sha256(user.password_hash.encode("utf-8")).hexdigest()
+    return _access_token_serializer().dumps({
+        "user_id": user.id,
+        "credential_fingerprint": credential_fingerprint,
+    })
+
+
+def _authenticated_user(token):
+    try:
+        claims = _access_token_serializer().loads(token, max_age=ACCESS_TOKEN_MAX_AGE)
+    except (BadSignature, SignatureExpired):
+        return None
+    if not isinstance(claims, dict) or not isinstance(claims.get("credential_fingerprint"), str):
+        return None
+    try:
+        user_id = int(claims.get("user_id"))
+    except (TypeError, ValueError):
+        return None
+    user = db.session.get(models.User, user_id)
+    if user is None or not user.is_active:
+        return None
+    current_fingerprint = hashlib.sha256(user.password_hash.encode("utf-8")).hexdigest()
+    if not hmac.compare_digest(claims["credential_fingerprint"], current_fingerprint):
+        return None
+    return user
+
+
+def _required_text(payload, key, label, maximum):
+    value = payload.get(key)
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > maximum:
+        raise ValueError(f"{label} is required and must be at most {maximum} characters.")
+    return value.strip()
+
+
+def _required_id(payload, key, label):
+    value = payload.get(key)
+    if isinstance(value, bool):
+        raise ValueError(f"Select a valid {label.lower()}.")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"Select a valid {label.lower()}.") from None
+    if parsed <= 0:
+        raise ValueError(f"Select a valid {label.lower()}.")
+    return parsed
+
+
 @app.before_request
 def require_token_for_api():
-    if request.path.startswith("/api/") and request.path != "/api/auth/login":
-        if not request.headers.get("Authorization", "").startswith("Bearer "):
+    if not request.path.startswith("/api/") or request.path == "/api/auth/login":
+        return None
+
+    authorization = request.headers.get("Authorization", "")
+    if request.path in SIGNED_API_PATHS:
+        scheme, _, token = authorization.partition(" ")
+        if scheme != "Bearer" or not token:
             return _fail("Authentication required", "UNAUTHENTICATED", 401)
+        user = _authenticated_user(token)
+        if user is None:
+            is_demo_token = token.startswith("dev-token-")
+            return _fail(
+                "A database account is required for this action." if is_demo_token else "Session expired. Please sign in again.",
+                "DATABASE_ACCOUNT_REQUIRED" if is_demo_token else "UNAUTHENTICATED",
+                403 if is_demo_token else 401,
+            )
+        if request.path.startswith("/api/admin/") and user.role.name != "admin":
+            return _fail("Administrator access is required.", "FORBIDDEN", 403)
+        g.authenticated_user = user
+        return None
+
+    if not authorization.startswith("Bearer "):
+        return _fail("Authentication required", "UNAUTHENTICATED", 401)
+    return None
 
 
 @app.post("/api/auth/login")
 def api_login():
-    payload = request.get_json(silent=True) or {}
-    record = DEMO_USERS.get(str(payload.get("email", "")).strip().lower())
-    if not record or record[0] != payload.get("password"):
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
         return _fail("Invalid email or password", "INVALID_CREDENTIALS", 401)
-    role = record[1]
-    return _ok({"access_token": f"dev-token-{role}", "role": role, "redirect": f"/{role}/dashboard"}, "Login successful")
+    email = str(payload.get("email", "")).strip().lower()
+    password = payload.get("password")
+    if not email or not isinstance(password, str):
+        return _fail("Invalid email or password", "INVALID_CREDENTIALS", 401)
+
+    user = db.session.execute(
+        db.select(models.User).where(func.lower(models.User.email) == email)
+    ).scalar_one_or_none()
+    if user is not None:
+        if not user.is_active or not check_password_hash(user.password_hash, password):
+            return _fail("Invalid email or password", "INVALID_CREDENTIALS", 401)
+        if not app.config.get("SECRET_KEY"):
+            return _fail("Database account sign-in is not configured.", "AUTH_CONFIGURATION_ERROR", 503)
+        user.last_login_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        db.session.commit()
+        role = user.role.name
+        return _ok(
+            {
+                "access_token": _make_access_token(user),
+                "role": role,
+                "redirect": f"/{role}/dashboard",
+            },
+            "Login successful",
+        )
+
+    demo_record = DEMO_USERS.get(email)
+    if not demo_record or demo_record[0] != password:
+        return _fail("Invalid email or password", "INVALID_CREDENTIALS", 401)
+    role = demo_record[1]
+    return _ok(
+        {"access_token": f"dev-token-{role}", "role": role, "redirect": f"/{role}/dashboard"},
+        "Login successful",
+    )
+
+
+@app.get("/api/admin/account-options")
+def api_admin_account_options():
+    departments = db.session.execute(
+        db.select(models.Department).where(models.Department.is_active.is_(True)).order_by(models.Department.name)
+    ).scalars()
+    semesters = db.session.execute(
+        db.select(models.Semester).order_by(models.Semester.academic_year.desc(), models.Semester.term.desc())
+    ).scalars()
+    return _ok({
+        "roles": list(ROLES),
+        "departments": [{"id": item.id, "code": item.code, "name": item.name} for item in departments],
+        "semesters": [
+            {
+                "id": item.id,
+                "department_id": item.department_id,
+                "academic_year": item.academic_year,
+                "term": item.term,
+                "is_active": item.is_active,
+            }
+            for item in semesters
+        ],
+    })
+
+
+@app.route("/api/admin/users", methods=["GET", "POST"])
+def api_admin_users():
+    if request.method == "GET":
+        users = db.session.execute(
+            db.select(models.User)
+            .join(models.Role)
+            .outerjoin(models.Department)
+            .order_by(models.User.full_name, models.User.id)
+        ).scalars()
+        items = [
+            {
+                "id": user.id,
+                "full_name": user.full_name,
+                "email": user.email,
+                "role": user.role.name,
+                "department": user.department.name if user.department else "—",
+                "status": "Active" if user.is_active else "Inactive",
+            }
+            for user in users
+        ]
+        return _ok({"items": items, "total": len(items)})
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _fail("A valid account form is required.", "VALIDATION_ERROR", 400)
+
+    try:
+        full_name = _required_text(payload, "full_name", "Full name", 160)
+        email = _required_text(payload, "email", "Email", 254).lower()
+        role_name = _required_text(payload, "role", "Role", 32).lower()
+        password = payload.get("password")
+        if not _password_is_valid(password):
+            raise ValueError("Password must be between 12 and 128 characters.")
+        if email.count("@") != 1 or "." not in email.rsplit("@", 1)[1] or any(char.isspace() for char in email):
+            raise ValueError("Enter a valid email address.")
+        if role_name not in ROLES:
+            raise ValueError("Select one of the supported user roles.")
+    except ValueError as error:
+        return _fail(str(error), "VALIDATION_ERROR", 400)
+
+    role = db.session.execute(
+        db.select(models.Role).where(models.Role.name == role_name)
+    ).scalar_one_or_none()
+    if role is None:
+        return _fail("Role records are missing. Initialize the role catalogue first.", "ROLE_CATALOG_MISSING", 409)
+
+    if db.session.execute(
+        db.select(models.User.id).where(func.lower(models.User.email) == email)
+    ).scalar_one_or_none() is not None:
+        return _fail("An account already uses this email address.", "DUPLICATE_EMAIL", 409)
+
+    department = None
+    department_id = None
+    if role_name in {"student", "mentor", "staff", "hod"} or payload.get("department_id") not in (None, ""):
+        try:
+            department_id = _required_id(payload, "department_id", "Department")
+        except ValueError as error:
+            return _fail(str(error), "VALIDATION_ERROR", 400)
+        department = db.session.get(models.Department, department_id)
+        if department is None or not department.is_active:
+            return _fail("Select an active department.", "VALIDATION_ERROR", 400)
+
+    semester = None
+    profile = None
+    try:
+        if role_name == "student":
+            roll_number = _required_text(payload, "roll_number", "Roll number", 32)
+            division = _required_text(payload, "division", "Division", 16)
+            semester_id = _required_id(payload, "semester_id", "Semester")
+            semester = db.session.get(models.Semester, semester_id)
+            if semester is None or semester.department_id != department_id:
+                raise ValueError("Select a semester from the chosen department.")
+            if db.session.execute(
+                db.select(models.Student.id).where(models.Student.roll_number == roll_number)
+            ).scalar_one_or_none() is not None:
+                return _fail("That roll number is already assigned.", "DUPLICATE_ROLL_NUMBER", 409)
+            profile = lambda user: models.Student(
+                user=user,
+                department=department,
+                semester=semester,
+                roll_number=roll_number,
+                division=division,
+                enrolled_on=date.today(),
+            )
+        elif role_name == "mentor":
+            employee_number = _required_text(payload, "employee_number", "Employee number", 32)
+            max_mentees = int(payload.get("max_mentees", 30))
+            if not 1 <= max_mentees <= 300:
+                raise ValueError("Maximum mentees must be between 1 and 300.")
+            if db.session.execute(
+                db.select(models.Mentor.id).where(models.Mentor.employee_number == employee_number)
+            ).scalar_one_or_none() is not None:
+                return _fail("That employee number is already assigned.", "DUPLICATE_EMPLOYEE_NUMBER", 409)
+            profile = lambda user: models.Mentor(
+                user=user, employee_number=employee_number, max_mentees=max_mentees
+            )
+        elif role_name == "staff":
+            employee_number = _required_text(payload, "employee_number", "Employee number", 32)
+            job_title = _required_text(payload, "job_title", "Job title", 120)
+            if db.session.execute(
+                db.select(models.Staff.id).where(models.Staff.employee_number == employee_number)
+            ).scalar_one_or_none() is not None:
+                return _fail("That employee number is already assigned.", "DUPLICATE_EMPLOYEE_NUMBER", 409)
+            profile = lambda user: models.Staff(
+                user=user, employee_number=employee_number, job_title=job_title
+            )
+    except (ValueError, TypeError) as error:
+        return _fail(str(error) or "Enter valid role details.", "VALIDATION_ERROR", 400)
+
+    user = models.User(
+        role=role,
+        department=department,
+        email=email,
+        full_name=full_name,
+        password_hash=generate_password_hash(password),
+    )
+    db.session.add(user)
+    try:
+        db.session.flush()
+        if profile is not None:
+            db.session.add(profile(user))
+        db.session.add(models.AuditLog(
+            actor=g.authenticated_user,
+            action="account.created",
+            entity_type="user",
+            entity_id=str(user.id),
+            details={"role": role_name},
+        ))
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return _fail(
+            "The account conflicts with an existing unique value. Check the email, roll number, and employee number.",
+            "DUPLICATE_ACCOUNT_DATA",
+            409,
+        )
+
+    response = _ok(
+        {
+            "id": user.id,
+            "full_name": user.full_name,
+            "email": user.email,
+            "role": role_name,
+            "department": department.name if department else "—",
+            "status": "Active",
+        },
+        "Account created successfully.",
+    )
+    response.status_code = 201
+    return response
+
+
+@app.post("/api/auth/change-password")
+def api_change_password():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _fail("A valid password form is required.", "VALIDATION_ERROR", 400)
+    current_password = payload.get("current_password")
+    new_password = payload.get("new_password")
+    user = g.authenticated_user
+    if not isinstance(current_password, str) or not check_password_hash(
+        user.password_hash, current_password
+    ):
+        return _fail("Current password is incorrect.", "INVALID_CURRENT_PASSWORD", 400)
+    if not _password_is_valid(new_password):
+        return _fail("Password must be between 12 and 128 characters.", "VALIDATION_ERROR", 400)
+    if check_password_hash(user.password_hash, new_password):
+        return _fail("Choose a password different from your current password.", "VALIDATION_ERROR", 400)
+    user.password_hash = generate_password_hash(new_password)
+    db.session.add(models.AuditLog(
+        actor=user,
+        action="account.password_changed",
+        entity_type="user",
+        entity_id=str(user.id),
+        details={"source": "self_service"},
+    ))
+    db.session.commit()
+    return _ok({"reauthenticate": True}, "Password updated. Sign in again with your new password.")
+
+
+@app.cli.command("set-user-password")
+@click.option("--email", required=True, help="Email of an existing database account.")
+def set_user_password(email):
+    """Set an account password from a hidden terminal prompt."""
+    user = db.session.execute(
+        db.select(models.User).where(func.lower(models.User.email) == email.strip().lower())
+    ).scalar_one_or_none()
+    if user is None:
+        raise click.ClickException("No database account exists with that email.")
+    password = click.prompt(
+        "New password (12-128 characters)",
+        hide_input=True,
+        confirmation_prompt=True,
+    )
+    if not _password_is_valid(password):
+        raise click.ClickException("Password must be between 12 and 128 characters.")
+    user.password_hash = generate_password_hash(password)
+    db.session.add(models.AuditLog(
+        action="account.password_reset",
+        entity_type="user",
+        entity_id=str(user.id),
+        details={"source": "cli"},
+    ))
+    db.session.commit()
+    click.echo("Account password updated. The password was not displayed or stored in plaintext.")
 
 
 @app.get("/api/attendance/student/me/summary")

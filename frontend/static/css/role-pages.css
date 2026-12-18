@@ -155,6 +155,29 @@
   gap: 8px;
 }
 
+.security-panel {
+  max-width: 680px;
+}
+
+.security-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  max-width: 480px;
+}
+
+.security-form label {
+  margin-top: 7px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.security-form button {
+  justify-self: start;
+  margin-top: 10px;
+}
+
 .workspace-toolbar {
   display: flex;
   align-items: center;

@@ -8,7 +8,11 @@
     <div><span class="welcome-tag">{{ role|upper }} WORKSPACE</span><h2 id="workspace-title">{{ title }}</h2><p id="workspace-description">A focused view of your academic operations and follow-ups.</p></div>
     <span class="hero-symbol"><i class="fa-solid fa-layer-group" aria-hidden="true"></i></span>
   </section>
+  {% if role == "admin" and page == "users" %}
+  <div class="demo-note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span>Accounts are saved to the database. Passwords are stored as hashes and are never shown in the account list.</span></div>
+  {% else %}
   <div class="demo-note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span>Interface preview using sample records. Changes made here are stored in this browser only; no backend operation has been performed.</span></div>
+  {% endif %}
   <section class="workspace-metrics" id="workspace-metrics" aria-label="Summary metrics"></section>
   <section class="workspace-panel">
     <div class="workspace-heading"><div><h2 id="workspace-list-title">Records</h2><p id="workspace-list-description">Search, filter and review sample records.</p></div><div class="workspace-actions"><button class="btn btn-outline-secondary btn-sm" type="button" id="workspace-export"><i class="fa-solid fa-download me-1" aria-hidden="true"></i>Export CSV</button><button class="btn btn-primary btn-sm" type="button" id="workspace-add"><i class="fa-solid fa-plus me-1" aria-hidden="true"></i><span>Add record</span></button></div></div>
@@ -20,12 +24,19 @@
     <div class="table-responsive workspace-table-wrap" id="workspace-table-wrap"><table class="workspace-table"><thead id="workspace-table-head"></thead><tbody id="workspace-table-body"></tbody></table></div>
     <div class="workspace-empty d-none" id="workspace-empty"><i class="fa-regular fa-folder-open" aria-hidden="true"></i>No records match these filters.</div>
   </section>
-  <footer class="role-footer"><span>© 2026 Mentor Mentee Management System</span><span>{{ role|title }} · Demo data</span></footer>
+  <footer class="role-footer"><span>© 2026 Mentor Mentee Management System</span><span>{{ role|title }} · {{ "Database accounts" if role == "admin" and page == "users" else "Demo data" }}</span></footer>
   <dialog class="workspace-dialog" id="workspace-dialog" aria-labelledby="workspace-dialog-title">
     <form method="dialog" class="dialog-close-row"><button type="submit" class="dialog-close" aria-label="Close dialog"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></form>
-    <div class="dialog-heading"><span class="dialog-icon"><i class="fa-solid fa-square-plus" aria-hidden="true"></i></span><div><h2 id="workspace-dialog-title">Add record</h2><p>Changes will remain in this browser preview.</p></div></div>
+    <div class="dialog-heading"><span class="dialog-icon"><i class="fa-solid fa-square-plus" aria-hidden="true"></i></span><div><h2 id="workspace-dialog-title">Add record</h2><p>{{ "Create a database-backed account for a selected role." if role == "admin" and page == "users" else "Changes will remain in this browser preview." }}</p></div></div>
+    <div id="workspace-dialog-message" class="d-none" role="alert"></div>
     <form id="workspace-form" class="workspace-form"></form>
   </dialog>
 </main>
 {% endblock %}
-{% block scripts %}<script type="module" src="{{ url_for('static', filename='js/pages/workspace.js') }}"></script>{% endblock %}
+{% block scripts %}
+{% if role == "admin" and page == "users" %}
+<script type="module" src="{{ url_for('static', filename='js/pages/admin-users.js') }}"></script>
+{% else %}
+<script type="module" src="{{ url_for('static', filename='js/pages/workspace.js') }}"></script>
+{% endif %}
+{% endblock %}
