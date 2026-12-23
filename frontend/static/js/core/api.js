@@ -26,6 +26,8 @@ async function request(method, url, { params, body } = {}) {
   const query = params ? "?" + new URLSearchParams(Object.entries(params).filter(([, v]) => v !== "" && v != null)) : "";
   const headers = { Accept: "application/json" };
   if (body) headers["Content-Type"] = "application/json";
+  const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content;
+  if (csrfToken && method !== "GET") headers["X-CSRF-Token"] = csrfToken;
   if (session.token) headers.Authorization = `Bearer ${session.token}`;
 
   let response;

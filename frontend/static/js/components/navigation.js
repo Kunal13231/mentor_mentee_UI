@@ -64,8 +64,16 @@ export function renderSidebar(role) {
   // Keep the current item visible when the sidebar is shown as the floating bottom dock.
   const active = document.querySelector('#sidebar nav a[aria-current="page"]');
   if (active) active.parentElement.scrollLeft = active.offsetLeft - (active.parentElement.clientWidth - active.offsetWidth) / 2;
-  document.getElementById("logout")?.addEventListener("click", () => {
-    session.clear();
-    window.location.assign("/login");
+  document.getElementById("logout")?.addEventListener("click", async () => {
+    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content;
+    try {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: { "Accept": "application/json", "X-CSRF-Token": csrfToken },
+      });
+    } finally {
+      session.clear();
+      window.location.assign("/login");
+    }
   });
 }

@@ -704,12 +704,17 @@ document.addEventListener("click", event => {
 // LOGOUT
 // ================================================
 
-$("logout").addEventListener("click", () => {
-
-    session.clear();
-
-    window.location.assign("/login");
-
+$("logout").addEventListener("click", async () => {
+    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content;
+    try {
+        await fetch("/api/auth/logout", {
+            method: "POST",
+            headers: { "Accept": "application/json", "X-CSRF-Token": csrfToken },
+        });
+    } finally {
+        session.clear();
+        window.location.assign("/login");
+    }
 });
 
 

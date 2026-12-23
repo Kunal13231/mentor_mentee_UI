@@ -2,10 +2,12 @@ import hashlib
 import hmac
 import os
 from datetime import date, datetime, timedelta, timezone
+from functools import wraps
+import secrets
 
 import click
 from dotenv import load_dotenv
-from flask import Flask, g, jsonify, redirect, render_template, request
+from flask import Flask, g, jsonify, redirect, render_template, request, session
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from sqlalchemy import URL, func
 from sqlalchemy.exc import IntegrityError
@@ -77,12 +79,102 @@ app.config.update(
     SQLALCHEMY_DATABASE_URI=database_url,
     SQLALCHEMY_TRACK_MODIFICATIONS=False,
     SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True},
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "true").lower() in {"1", "true", "yes"},
+    PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
 )
 db.init_app(app)
 migrate.init_app(app, db)
 
 # Register model metadata for Flask-Migrate without changing the existing mock APIs.
 import models  # noqa: F401, E402
+
+
+SESSION_MAX_AGE = timedelta(minutes=30)
+CSRF_TOKEN_KEY = "_csrf_token"
+AUTH_USER_ID_KEY = "auth_user_id"
+AUTH_LOGIN_AT_KEY = "auth_login_at"
+AUTH_CREDENTIAL_FINGERPRINT_KEY = "auth_credential_fingerprint"
+AUTH_ACCESS_TOKEN_NONCE_KEY = "auth_access_token_nonce"
+REVOKED_ACCESS_TOKEN_NONCES = set()
+
+
+def _ensure_csrf_token():
+    token = session.get(CSRF_TOKEN_KEY)
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session[CSRF_TOKEN_KEY] = token
+    return token
+
+
+def _valid_csrf_request():
+    submitted = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token")
+    expected = session.get(CSRF_TOKEN_KEY)
+    return bool(submitted and expected and hmac.compare_digest(submitted, expected))
+
+
+def csrf_protected(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not _valid_csrf_request():
+            if request.accept_mimetypes.best == "application/json":
+                return _fail("Invalid or missing CSRF token.", "CSRF_INVALID", 403)
+            return "Invalid or missing CSRF token.", 403
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def login_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not getattr(g, "authenticated_user", None):
+            return _fail("Authentication required.", "UNAUTHENTICATED", 401)
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def roles_required(*allowed_roles):
+    def decorator(view):
+        @wraps(view)
+        def wrapped(*args, **kwargs):
+            user = getattr(g, "authenticated_user", None)
+            if user is None:
+                return _fail("Authentication required.", "UNAUTHENTICATED", 401)
+            if user.role.name not in allowed_roles:
+                return _fail("You are not authorized for this resource.", "FORBIDDEN", 403)
+            return view(*args, **kwargs)
+        return wrapped
+    return decorator
+
+
+def _credential_fingerprint(user):
+    return hashlib.sha256(user.password_hash.encode("utf-8")).hexdigest()
+
+
+def _session_user():
+    user_id = session.get(AUTH_USER_ID_KEY)
+    fingerprint = session.get(AUTH_CREDENTIAL_FINGERPRINT_KEY)
+    login_at = session.get(AUTH_LOGIN_AT_KEY)
+    if not user_id or not fingerprint or not login_at:
+        return None
+    try:
+        elapsed = datetime.now(timezone.utc).replace(tzinfo=None) - datetime.fromisoformat(login_at)
+        user_id = int(user_id)
+    except (TypeError, ValueError):
+        session.clear()
+        return None
+    if elapsed < timedelta(0) or elapsed > SESSION_MAX_AGE:
+        session.clear()
+        return None
+    user = db.session.get(models.User, int(user_id))
+    if user is None or not user.is_active:
+        session.clear()
+        return None
+    if not hmac.compare_digest(fingerprint, _credential_fingerprint(user)):
+        session.clear()
+        return None
+    return user
 
 
 # ---------------------------------------------------------------- pages
@@ -93,7 +185,11 @@ def index():
 
 @app.get("/login")
 def login_page():
-    return render_template("login.html")
+    user = _session_user()
+    if user is not None:
+        return redirect(f"/{user.role.name}/dashboard")
+    csrf_token = _ensure_csrf_token()
+    return render_template("login.html", csrf_token=csrf_token)
 
 
 @app.get("/forgot-password")
@@ -102,7 +198,12 @@ def account_help_page():
 
 
 @app.get("/<role>/<path:page>")
+@login_required
+@roles_required("student", "mentor", "staff", "hod", "admin")
 def role_page(role, page):
+    user = g.authenticated_user
+    if user.role.name != role:
+        return render_template("placeholder.html", role=user.role.name, title="Forbidden"), 403
     if role not in ROLES:
         return render_template("placeholder.html", role="student", title="Page not found"), 404
     if page not in ROLE_PAGES[role]:
@@ -114,6 +215,8 @@ def role_page(role, page):
 
 
 @app.get("/mentor/student/<int:student_id>")
+@login_required
+@roles_required("mentor")
 def mentor_student_detail(student_id):
     student = next((row for row in STUDENTS if row[0] == student_id), None)
     if student is None:
@@ -128,14 +231,6 @@ def mentor_student_detail(student_id):
 
 
 # ---------------------------------------------------------- API (stubs)
-DEMO_USERS = {
-    "student@college.edu": ("student123", "student"),
-    "mentor@college.edu": ("mentor123", "mentor"),
-    "staff@college.edu": ("staff123", "staff"),
-    "hod@college.edu": ("hod123", "hod"),
-    "admin@college.edu": ("admin123", "admin"),
-}
-
 STUDENTS = [
     (1, "CS21001", "Aarav Deshmukh", "A", 88), (2, "CS21002", "Sneha Kulkarni", "A", 73),
     (3, "CS21003", "Rahul Patil", "A", 71), (4, "CS21004", "Priya Joshi", "A", 94),
@@ -177,6 +272,7 @@ def _make_access_token(user):
     return _access_token_serializer().dumps({
         "user_id": user.id,
         "credential_fingerprint": credential_fingerprint,
+        "nonce": session.get(AUTH_ACCESS_TOKEN_NONCE_KEY),
     })
 
 
@@ -185,7 +281,13 @@ def _authenticated_user(token):
         claims = _access_token_serializer().loads(token, max_age=ACCESS_TOKEN_MAX_AGE)
     except (BadSignature, SignatureExpired):
         return None
-    if not isinstance(claims, dict) or not isinstance(claims.get("credential_fingerprint"), str):
+    if not isinstance(claims, dict):
+        return None
+    credential_fingerprint = claims.get("credential_fingerprint")
+    nonce = claims.get("nonce")
+    if not isinstance(credential_fingerprint, str) or not isinstance(nonce, str):
+        return None
+    if nonce in REVOKED_ACCESS_TOKEN_NONCES:
         return None
     try:
         user_id = int(claims.get("user_id"))
@@ -221,34 +323,44 @@ def _required_id(payload, key, label):
 
 
 @app.before_request
-def require_token_for_api():
-    if not request.path.startswith("/api/") or request.path == "/api/auth/login":
-        return None
-
-    authorization = request.headers.get("Authorization", "")
-    if request.path in SIGNED_API_PATHS:
+def authenticate_request():
+    g.authenticated_user = _session_user()
+    if g.authenticated_user is None:
+        authorization = request.headers.get("Authorization", "")
         scheme, _, token = authorization.partition(" ")
-        if scheme != "Bearer" or not token:
-            return _fail("Authentication required", "UNAUTHENTICATED", 401)
-        user = _authenticated_user(token)
-        if user is None:
-            is_demo_token = token.startswith("dev-token-")
-            return _fail(
-                "A database account is required for this action." if is_demo_token else "Session expired. Please sign in again.",
-                "DATABASE_ACCOUNT_REQUIRED" if is_demo_token else "UNAUTHENTICATED",
-                403 if is_demo_token else 401,
-            )
-        if request.path.startswith("/api/admin/") and user.role.name != "admin":
+        if scheme == "Bearer" and token:
+            g.authenticated_user = _authenticated_user(token)
+
+    if request.path.startswith("/api/auth/login") or request.path == "/api/auth/csrf":
+        return None
+    if request.path.startswith("/api/"):
+        if g.authenticated_user is None:
+            return _fail("Authentication required.", "UNAUTHENTICATED", 401)
+
+        if request.path.startswith("/api/admin/") and g.authenticated_user.role.name != "admin":
             return _fail("Administrator access is required.", "FORBIDDEN", 403)
-        g.authenticated_user = user
+
+        route_roles = {
+            "/api/attendance/student/me/summary": {"student"},
+            "/api/attendance/student/me/history": {"student"},
+            "/api/mentors/me/students": {"mentor"},
+        }
+        allowed_roles = route_roles.get(request.path)
+        if allowed_roles is not None and g.authenticated_user.role.name not in allowed_roles:
+            return _fail("You are not authorized for this resource.", "FORBIDDEN", 403)
         return None
 
-    if not authorization.startswith("Bearer "):
-        return _fail("Authentication required", "UNAUTHENTICATED", 401)
-    return None
+    if request.path.startswith("/static/") or request.path in {"/login", "/forgot-password", "/"}:
+        return None
+    if request.path.startswith("/"):
+        if g.authenticated_user is None:
+            if request.endpoint not in {None}:
+                return redirect("/login")
+        return None
 
 
 @app.post("/api/auth/login")
+@csrf_protected
 def api_login():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
@@ -269,26 +381,44 @@ def api_login():
         user.last_login_at = datetime.now(timezone.utc).replace(tzinfo=None)
         db.session.commit()
         role = user.role.name
+        session.clear()
+        session.permanent = True
+        session[AUTH_USER_ID_KEY] = user.id
+        session[AUTH_CREDENTIAL_FINGERPRINT_KEY] = _credential_fingerprint(user)
+        session[AUTH_LOGIN_AT_KEY] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+        session[AUTH_ACCESS_TOKEN_NONCE_KEY] = secrets.token_urlsafe(32)
+        csrf_token = _ensure_csrf_token()
         return _ok(
             {
                 "access_token": _make_access_token(user),
                 "role": role,
                 "redirect": f"/{role}/dashboard",
+                "csrf_token": csrf_token,
             },
             "Login successful",
         )
+    return _fail("Invalid email or password", "INVALID_CREDENTIALS", 401)
 
-    demo_record = DEMO_USERS.get(email)
-    if not demo_record or demo_record[0] != password:
-        return _fail("Invalid email or password", "INVALID_CREDENTIALS", 401)
-    role = demo_record[1]
-    return _ok(
-        {"access_token": f"dev-token-{role}", "role": role, "redirect": f"/{role}/dashboard"},
-        "Login successful",
-    )
+
+@app.get("/api/auth/csrf")
+def api_auth_csrf():
+    return _ok({"csrf_token": _ensure_csrf_token()}, "CSRF token ready")
+
+
+@app.post("/api/auth/logout")
+@csrf_protected
+@login_required
+def api_logout():
+    nonce = session.get(AUTH_ACCESS_TOKEN_NONCE_KEY)
+    if isinstance(nonce, str):
+        REVOKED_ACCESS_TOKEN_NONCES.add(nonce)
+    session.clear()
+    return _ok({}, "Signed out successfully")
 
 
 @app.get("/api/admin/account-options")
+@login_required
+@roles_required("admin")
 def api_admin_account_options():
     departments = db.session.execute(
         db.select(models.Department).where(models.Department.is_active.is_(True)).order_by(models.Department.name)
@@ -313,6 +443,8 @@ def api_admin_account_options():
 
 
 @app.route("/api/admin/users", methods=["GET", "POST"])
+@login_required
+@roles_required("admin")
 def api_admin_users():
     if request.method == "GET":
         users = db.session.execute(
@@ -333,6 +465,9 @@ def api_admin_users():
             for user in users
         ]
         return _ok({"items": items, "total": len(items)})
+
+    if not _valid_csrf_request():
+        return _fail("Invalid or missing CSRF token.", "CSRF_INVALID", 403)
 
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
@@ -465,6 +600,8 @@ def api_admin_users():
 
 
 @app.post("/api/auth/change-password")
+@csrf_protected
+@login_required
 def api_change_password():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
@@ -489,6 +626,7 @@ def api_change_password():
         details={"source": "self_service"},
     ))
     db.session.commit()
+    session.clear()
     return _ok({"reauthenticate": True}, "Password updated. Sign in again with your new password.")
 
 
@@ -520,6 +658,8 @@ def set_user_password(email):
 
 
 @app.get("/api/attendance/student/me/summary")
+@login_required
+@roles_required("student")
 def api_attendance_summary():
     subjects = [("DBMS", 88), ("AI", 79), ("CN", 91), ("SE", 76)]
     return _ok({
@@ -529,6 +669,8 @@ def api_attendance_summary():
 
 
 @app.get("/api/attendance/student/me/history")
+@login_required
+@roles_required("student")
 def api_attendance_history():
     today = date.today()
     items = []
@@ -546,6 +688,7 @@ def api_attendance_history():
 
 
 @app.get("/api/notifications")
+@login_required
 def api_notifications():
     items = [
         {"title": "Assignment submission", "message": "Submit the DBMS assignment by 5:00 PM.", "is_read": False, "created_at": f"{date.today().isoformat()}T09:30:00"},
@@ -557,6 +700,7 @@ def api_notifications():
 
 
 @app.get("/api/tasks")
+@login_required
 def api_tasks():
     due_soon = (date.today() + timedelta(days=2)).isoformat()
     due_later = (date.today() + timedelta(days=10)).isoformat()
@@ -570,6 +714,8 @@ def api_tasks():
 
 
 @app.get("/api/mentors/me/students")
+@login_required
+@roles_required("mentor")
 def api_mentor_students():
     args = request.args
     rows = [
@@ -602,6 +748,6 @@ def api_mentor_students():
 # Start Server 
 # ======================================
 if __name__ == "__main__":
-    app.run(debug=True)      #Run the Application on Local Server
+    app.run(debug=os.getenv("FLASK_DEBUG", "false").lower() in {"1", "true", "yes"})
     
     

@@ -1,5 +1,5 @@
 import unittest
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta, timezone
 import os
 
 from flask import Flask
@@ -11,7 +11,14 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 
-from app import ROLE_PAGES, app
+from app import (
+    AUTH_CREDENTIAL_FINGERPRINT_KEY,
+    AUTH_LOGIN_AT_KEY,
+    AUTH_USER_ID_KEY,
+    REVOKED_ACCESS_TOKEN_NONCES,
+    ROLE_PAGES,
+    app,
+)
 from extensions import db
 from models import (
     AttendanceRecord,
@@ -342,6 +349,7 @@ class ExistingFrontendContractTests(unittest.TestCase):
             SECRET_KEY="integration-test-secret",
             SQLALCHEMY_DATABASE_URI="sqlite://",
             SQLALCHEMY_ENGINE_OPTIONS={},
+            SESSION_COOKIE_SECURE=True,
         )
         with app.app_context():
             db.create_all()
@@ -367,7 +375,25 @@ class ExistingFrontendContractTests(unittest.TestCase):
                 full_name="Integration Admin",
                 password_hash=generate_password_hash("AdminInitial!Password123"),
             )
-            db.session.add_all([semester, admin])
+            role_users = [
+                User(
+                    role=roles[name],
+                    department=department,
+                    email=f"{name}.integration@example.edu",
+                    full_name=f"Integration {name.title()}",
+                    password_hash=generate_password_hash(f"{name.title()}Initial!Password123"),
+                )
+                for name in ("student", "mentor", "staff", "hod")
+            ]
+            inactive = User(
+                role=roles["student"],
+                department=department,
+                email="inactive.integration@example.edu",
+                full_name="Inactive Integration Student",
+                password_hash=generate_password_hash("InactiveInitial!Password123"),
+                is_active=False,
+            )
+            db.session.add_all([semester, admin, *role_users, inactive])
             db.session.commit()
             cls.department_id = department.id
             cls.semester_id = semester.id
@@ -380,18 +406,31 @@ class ExistingFrontendContractTests(unittest.TestCase):
 
     def setUp(self):
         self.client = app.test_client()
+        REVOKED_ACCESS_TOKEN_NONCES.clear()
+        with self.client.session_transaction() as browser_session:
+            browser_session["_csrf_token"] = "test-csrf-token"
+
+    def login(self, email, password):
+        csrf = self.client.get("/api/auth/csrf")
+        token = csrf.json["data"]["csrf_token"]
+        return self.client.post(
+            "/api/auth/login",
+            json={"email": email, "password": password},
+            headers={"X-CSRF-Token": token},
+        )
 
     def test_database_account_creation_authorization_and_password_change(self):
-        login = self.client.post(
-            "/api/auth/login",
-            json={
-                "email": "admin.integration@example.edu",
-                "password": "AdminInitial!Password123",
-            },
+        login = self.login(
+            "admin.integration@example.edu",
+            "AdminInitial!Password123",
         )
         self.assertEqual(login.status_code, 200)
         admin_token = login.json["data"]["access_token"]
-        admin_headers = {"Authorization": f"Bearer {admin_token}"}
+        admin_csrf = login.json["data"]["csrf_token"]
+        admin_headers = {
+            "Authorization": f"Bearer {admin_token}",
+            "X-CSRF-Token": admin_csrf,
+        }
 
         options = self.client.get("/api/admin/account-options", headers=admin_headers)
         self.assertEqual(options.status_code, 200)
@@ -405,7 +444,7 @@ class ExistingFrontendContractTests(unittest.TestCase):
         accounts = [
             {
                 "full_name": "Integration Student",
-                "email": "student.integration@example.edu",
+                "email": "created.student.integration@example.edu",
                 "role": "student",
                 "password": "StudentInitial!Password123",
                 "department_id": department_id,
@@ -415,7 +454,7 @@ class ExistingFrontendContractTests(unittest.TestCase):
             },
             {
                 "full_name": "Integration Mentor",
-                "email": "mentor.integration@example.edu",
+                "email": "created.mentor.integration@example.edu",
                 "role": "mentor",
                 "password": "MentorInitial!Password123",
                 "department_id": department_id,
@@ -424,7 +463,7 @@ class ExistingFrontendContractTests(unittest.TestCase):
             },
             {
                 "full_name": "Integration Staff",
-                "email": "staff.integration@example.edu",
+                "email": "created.staff.integration@example.edu",
                 "role": "staff",
                 "password": "StaffInitial!Password123",
                 "department_id": department_id,
@@ -433,7 +472,7 @@ class ExistingFrontendContractTests(unittest.TestCase):
             },
             {
                 "full_name": "Integration HOD",
-                "email": "hod.integration@example.edu",
+                "email": "created.hod.integration@example.edu",
                 "role": "hod",
                 "password": "HodInitial!Password123",
                 "department_id": department_id,
@@ -480,12 +519,9 @@ class ExistingFrontendContractTests(unittest.TestCase):
                 created_student_user.password_hash, "StudentInitial!Password123"
             )
 
-        student_login = self.client.post(
-            "/api/auth/login",
-            json={
-                "email": "student.integration@example.edu",
-                "password": "StudentInitial!Password123",
-            },
+        student_login = self.login(
+            "created.student.integration@example.edu",
+            "StudentInitial!Password123",
         )
         self.assertEqual(student_login.status_code, 200)
         student_token = student_login.json["data"]["access_token"]
@@ -496,24 +532,22 @@ class ExistingFrontendContractTests(unittest.TestCase):
         self.assertEqual(forbidden.status_code, 403)
         self.assertEqual(forbidden.json["error_code"], "FORBIDDEN")
 
-        demo_token = self.client.post(
-            "/api/auth/login",
-            json={"email": "admin@college.edu", "password": "admin123"},
-        ).json["data"]["access_token"]
-        blocked_demo_access = self.client.get(
-            "/api/admin/users",
-            headers={"Authorization": f"Bearer {demo_token}"},
+        admin_relogin = self.login(
+            "admin.integration@example.edu",
+            "AdminInitial!Password123",
         )
-        self.assertEqual(blocked_demo_access.status_code, 403)
-        self.assertEqual(blocked_demo_access.json["error_code"], "DATABASE_ACCOUNT_REQUIRED")
-
+        self.assertEqual(admin_relogin.status_code, 200)
+        admin_relogin_headers = {
+            "Authorization": f"Bearer {admin_relogin.json['data']['access_token']}",
+            "X-CSRF-Token": admin_relogin.json["data"]["csrf_token"],
+        }
         changed = self.client.post(
             "/api/auth/change-password",
             json={
                 "current_password": "AdminInitial!Password123",
                 "new_password": "AdminUpdated!Password456",
             },
-            headers=admin_headers,
+            headers=admin_relogin_headers,
         )
         self.assertEqual(changed.status_code, 200)
         invalidated_token = self.client.get("/api/admin/users", headers=admin_headers)
@@ -524,12 +558,9 @@ class ExistingFrontendContractTests(unittest.TestCase):
             ).scalar_one()
             self.assertEqual(password_event.details, {"source": "self_service"})
             self.assertNotIn("password", str(password_event.details).lower())
-        new_login = self.client.post(
-            "/api/auth/login",
-            json={
-                "email": "admin.integration@example.edu",
-                "password": "AdminUpdated!Password456",
-            },
+        new_login = self.login(
+            "admin.integration@example.edu",
+            "AdminUpdated!Password456",
         )
         self.assertEqual(new_login.status_code, 200)
 
@@ -544,49 +575,245 @@ class ExistingFrontendContractTests(unittest.TestCase):
         )
         self.assertEqual(cli_result.exit_code, 0, cli_result.output)
         self.assertNotIn(reset_password, cli_result.output)
-        cli_login = self.client.post(
-            "/api/auth/login",
-            json={
-                "email": "admin.integration@example.edu",
-                "password": reset_password,
-            },
+        cli_login = self.login(
+            "admin.integration@example.edu",
+            reset_password,
         )
         self.assertEqual(cli_login.status_code, 200)
 
+    def test_login_errors_inactive_and_logout(self):
+        invalid_password = self.login(
+            "admin.integration@example.edu",
+            "WrongPassword123!",
+        )
+        self.assertEqual(invalid_password.status_code, 401)
+        self.assertEqual(invalid_password.json["error_code"], "INVALID_CREDENTIALS")
+
+        nonexistent = self.login(
+            "missing.integration@example.edu",
+            "MissingPassword123",
+        )
+        self.assertEqual(nonexistent.status_code, 401)
+
+        inactive = self.login(
+            "inactive.integration@example.edu",
+            "InactiveInitial!Password123",
+        )
+        self.assertEqual(inactive.status_code, 401)
+
+        login = self.login(
+            "student.integration@example.edu",
+            "StudentInitial!Password123",
+        )
+        self.assertEqual(login.status_code, 200)
+        csrf = login.json["data"]["csrf_token"]
+        logout = self.client.post(
+            "/api/auth/logout",
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(logout.status_code, 200)
+        self.assertEqual(
+            self.client.get("/student/dashboard").status_code,
+            302,
+        )
+
+    def test_authentication_security_contracts(self):
+        with self.client.session_transaction() as browser_session:
+            browser_session.clear()
+        csrf_response = self.client.get("/api/auth/csrf")
+        cookie_headers = "\n".join(csrf_response.headers.getlist("Set-Cookie"))
+        self.assertIn("HttpOnly", cookie_headers)
+        self.assertIn("SameSite=Lax", cookie_headers)
+        self.assertIn("Secure", cookie_headers)
+
+        missing_login_csrf = self.client.post(
+            "/api/auth/login",
+            json={
+                "email": "student.integration@example.edu",
+                "password": "StudentInitial!Password123",
+            },
+            headers={"Accept": "application/json"},
+        )
+        self.assertEqual(missing_login_csrf.status_code, 403)
+        self.assertEqual(missing_login_csrf.json["error_code"], "CSRF_INVALID")
+
+        invalid_bearer = self.client.get(
+            "/api/tasks",
+            headers={"Authorization": "Bearer not-a-valid-token"},
+        )
+        self.assertEqual(invalid_bearer.status_code, 401)
+        self.assertEqual(invalid_bearer.json["error_code"], "UNAUTHENTICATED")
+
+        login = self.login(
+            "student.integration@example.edu",
+            "StudentInitial!Password123",
+        )
+        self.assertEqual(login.status_code, 200)
+        csrf = login.json["data"]["csrf_token"]
+        access_token = login.json["data"]["access_token"]
+        self.assertNotEqual(csrf, "test-csrf-token")
+
+        missing_logout_csrf = self.client.post(
+            "/api/auth/logout",
+            headers={"Accept": "application/json"},
+        )
+        self.assertEqual(missing_logout_csrf.status_code, 403)
+        self.assertEqual(missing_logout_csrf.json["error_code"], "CSRF_INVALID")
+        self.assertEqual(self.client.get("/student/dashboard").status_code, 200)
+
+        logout = self.client.post(
+            "/api/auth/logout",
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(logout.status_code, 200)
+        revoked_bearer = self.client.get(
+            "/api/tasks",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        self.assertEqual(revoked_bearer.status_code, 401)
+        self.assertEqual(revoked_bearer.json["error_code"], "UNAUTHENTICATED")
+
+        relogin = self.login(
+            "student.integration@example.edu",
+            "StudentInitial!Password123",
+        )
+        self.assertEqual(relogin.status_code, 200)
+        relogin_tasks = self.client.get(
+            "/api/tasks",
+            headers={"Authorization": f"Bearer {relogin.json['data']['access_token']}"},
+        )
+        self.assertEqual(relogin_tasks.status_code, 200)
+
+        with self.client.session_transaction() as browser_session:
+            browser_session[AUTH_USER_ID_KEY] = "not-an-integer"
+            browser_session[AUTH_CREDENTIAL_FINGERPRINT_KEY] = "tampered"
+            browser_session[AUTH_LOGIN_AT_KEY] = datetime.now(
+                timezone.utc
+            ).replace(tzinfo=None).isoformat()
+        self.assertEqual(self.client.get("/student/dashboard").status_code, 302)
+
+    def test_session_expiration(self):
+        login = self.login(
+            "student.integration@example.edu",
+            "StudentInitial!Password123",
+        )
+        self.assertEqual(login.status_code, 200)
+        with self.client.session_transaction() as browser_session:
+            browser_session["auth_login_at"] = (
+                datetime.now(timezone.utc).replace(tzinfo=None)
+                - timedelta(minutes=31)
+            ).isoformat()
+        self.assertEqual(
+            self.client.get("/student/dashboard").status_code,
+            302,
+        )
+
+    def test_cross_role_api_permissions(self):
+        student_login = self.login(
+            "student.integration@example.edu",
+            "StudentInitial!Password123",
+        )
+        student_headers = {
+            "Authorization": f"Bearer {student_login.json['data']['access_token']}"
+        }
+        self.assertEqual(
+            self.client.get("/api/admin/users", headers=student_headers).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get("/api/mentors/me/students", headers=student_headers).status_code,
+            403,
+        )
+
+        mentor_login = self.login(
+            "mentor.integration@example.edu",
+            "MentorInitial!Password123",
+        )
+        mentor_headers = {
+            "Authorization": f"Bearer {mentor_login.json['data']['access_token']}"
+        }
+        self.assertEqual(
+            self.client.get("/api/mentors/me/students", headers=mentor_headers).status_code,
+            200,
+        )
+
+        for role in ("staff", "hod"):
+            role_login = self.login(
+                f"{role}.integration@example.edu",
+                f"{role.title()}Initial!Password123",
+            )
+            role_headers = {
+                "Authorization": f"Bearer {role_login.json['data']['access_token']}"
+            }
+            self.assertEqual(role_login.status_code, 200)
+            self.assertEqual(
+                self.client.get("/api/admin/users", headers=role_headers).status_code,
+                403,
+            )
+            self.assertEqual(
+                self.client.get("/api/mentors/me/students", headers=role_headers).status_code,
+                403,
+            )
+
     def test_all_role_navigation_pages_still_render(self):
+        unauthenticated = self.client.get("/admin/dashboard")
+        self.assertEqual(unauthenticated.status_code, 302)
+        self.assertIn("/login", unauthenticated.location)
+
+        passwords = {
+            "student": "StudentInitial!Password123",
+            "mentor": "MentorInitial!Password123",
+            "staff": "StaffInitial!Password123",
+            "hod": "HodInitial!Password123",
+            "admin": "AdminInitial!Password123",
+        }
         for role, pages in ROLE_PAGES.items():
+            login = self.login(
+                f"{role}.integration@example.edu",
+                passwords[role],
+            )
+            self.assertEqual(login.status_code, 200)
             for page in pages:
                 with self.subTest(role=role, page=page):
                     response = self.client.get(f"/{role}/{page}")
                     self.assertEqual(response.status_code, 200)
 
+            student_access = self.client.get("/student/dashboard")
+            if role == "student":
+                self.assertEqual(student_access.status_code, 200)
+            else:
+                self.assertEqual(student_access.status_code, 403)
+
+            self.client.post(
+                "/api/auth/logout",
+                headers={"X-CSRF-Token": login.json["data"]["csrf_token"]},
+            )
+
     def test_mock_api_contracts_remain_unchanged(self):
         response = self.client.get("/api/tasks")
         self.assertEqual(response.status_code, 401)
 
-        login = self.client.post(
-            "/api/auth/login",
-            json={"email": "hod@college.edu", "password": "hod123"},
+        login = self.login(
+            "hod.integration@example.edu",
+            "HodInitial!Password123",
         )
         self.assertEqual(login.status_code, 200)
         self.assertEqual(login.json["data"]["role"], "hod")
 
         token = login.json["data"]["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
-        students = self.client.get("/api/mentors/me/students", headers=headers)
-        self.assertEqual(students.status_code, 200)
-        self.assertEqual(students.json["data"]["items"][0]["roll_no"], "CS21001")
+        self.assertEqual(
+            self.client.get("/api/mentors/me/students", headers=headers).status_code,
+            403,
+        )
 
-        for endpoint, key in (
-            ("/api/attendance/student/me/summary", "overall"),
-            ("/api/attendance/student/me/history", "items"),
-            ("/api/notifications", "items"),
-            ("/api/tasks", "items"),
-        ):
-            with self.subTest(endpoint=endpoint):
-                response = self.client.get(endpoint, headers=headers)
-                self.assertEqual(response.status_code, 200)
-                self.assertIn(key, response.json["data"])
+        notifications = self.client.get("/api/notifications", headers=headers)
+        self.assertEqual(notifications.status_code, 200)
+        self.assertIn("items", notifications.json["data"])
+
+        tasks = self.client.get("/api/tasks", headers=headers)
+        self.assertEqual(tasks.status_code, 200)
+        self.assertIn("items", tasks.json["data"])
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="csrf-token" content="{{ csrf_token }}" />
     <title>Sign in · Mentor Mentee System</title>
     <script>
       document.documentElement.dataset.theme = localStorage.getItem('ms.theme') || 'light'
@@ -26,6 +27,7 @@
           <span>Mentor Mentee</span>
         </div>
         <form id="login-form" novalidate>
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
           <h1 class="auth-title">Sign in</h1>
           <p class="text-muted mb-3">Use your college account to continue.</p>
           <div class="alert alert-danger d-none" id="login-error" role="alert"></div>
