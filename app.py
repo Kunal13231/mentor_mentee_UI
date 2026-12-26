@@ -1,7 +1,10 @@
 import hashlib
 import hmac
 import os
+import re
+import smtplib
 from datetime import date, datetime, timedelta, timezone
+from email.message import EmailMessage
 from functools import wraps
 import secrets
 
@@ -98,6 +101,9 @@ AUTH_LOGIN_AT_KEY = "auth_login_at"
 AUTH_CREDENTIAL_FINGERPRINT_KEY = "auth_credential_fingerprint"
 AUTH_ACCESS_TOKEN_NONCE_KEY = "auth_access_token_nonce"
 REVOKED_ACCESS_TOKEN_NONCES = set()
+EMAIL_OTP_LIFETIME = timedelta(minutes=10)
+EMAIL_OTP_RESEND_COOLDOWN = timedelta(seconds=60)
+EMAIL_OTP_MAX_ATTEMPTS = 5
 
 
 def _ensure_csrf_token():
@@ -192,6 +198,16 @@ def login_page():
     return render_template("login.html", csrf_token=csrf_token)
 
 
+@app.get("/register")
+def register_page():
+    return render_template("register.html", csrf_token=_ensure_csrf_token())
+
+
+@app.get("/verify-email")
+def verify_email_page():
+    return render_template("verify-email.html", csrf_token=_ensure_csrf_token())
+
+
 @app.get("/forgot-password")
 def account_help_page():
     return render_template("account-help.html")
@@ -241,7 +257,7 @@ STUDENTS = [
 
 
 def _ok(data=None, message="OK"):
-    return jsonify({"success": True, "message": message, "data": data or {}})
+    return jsonify({"success": True, "message": message, "data": {} if data is None else data})
 
 
 def _fail(message, code, status):
@@ -261,6 +277,65 @@ def _access_token_serializer():
     if not secret:
         raise RuntimeError("Set SESSION_SECRET in the local .env before using database accounts.")
     return URLSafeTimedSerializer(secret, salt="mentor-mentee-access-v1")
+
+
+def _email_otp_hash(user_id, code):
+    secret = app.config.get("SECRET_KEY")
+    if not secret:
+        raise RuntimeError("Set SESSION_SECRET in the local .env before registering.")
+    message = f"student-email-otp:{user_id}:{code}".encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def _send_verification_email(user, code):
+    smtp_host = os.getenv("SMTP_HOST")
+    smtp_user = os.getenv("SMTP_USER")
+    smtp_password = os.getenv("SMTP_PASSWORD")
+    sender = os.getenv("SMTP_FROM") or smtp_user
+    try:
+        smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    except ValueError:
+        raise RuntimeError("SMTP_PORT must be a valid port number.") from None
+    if not 1 <= smtp_port <= 65535:
+        raise RuntimeError("SMTP_PORT must be between 1 and 65535.")
+    if not smtp_host or not smtp_user or not smtp_password or not sender:
+        raise RuntimeError(
+            "Email registration is not configured. Set SMTP_HOST, SMTP_USER, "
+            "and SMTP_PASSWORD in the local .env; SMTP_FROM is optional."
+        )
+
+    message = EmailMessage()
+    message["Subject"] = "Your Mentor Mentee verification code"
+    message["From"] = sender
+    message["To"] = user.email
+    message.set_content(
+        f"Hello {user.full_name},\n\n"
+        "Your student account verification code is:\n\n"
+        f"{code}\n\n"
+        "Enter this code on the verification page within 10 minutes.\n\n"
+        "If you did not request this account, you can ignore this email."
+    )
+
+    stage = "connection"
+    try:
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10) as server:
+                stage = "authentication"
+                server.login(smtp_user, smtp_password)
+                stage = "message submission"
+                server.send_message(message)
+        else:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
+                stage = "TLS negotiation"
+                server.starttls()
+                stage = "authentication"
+                server.login(smtp_user, smtp_password)
+                stage = "message submission"
+                server.send_message(message)
+    except (smtplib.SMTPException, OSError) as error:
+        raise RuntimeError(
+            f"SMTP {stage} failed ({type(error).__name__}): {error}"
+        ) from error
 
 
 def _password_is_valid(password):
@@ -313,10 +388,14 @@ def _required_id(payload, key, label):
     value = payload.get(key)
     if isinstance(value, bool):
         raise ValueError(f"Select a valid {label.lower()}.")
+    if isinstance(value, float):
+        raise ValueError(f"Select a valid {label.lower()}.")
     try:
         parsed = int(value)
     except (TypeError, ValueError):
         raise ValueError(f"Select a valid {label.lower()}.") from None
+    if isinstance(value, str) and str(parsed) != value.strip():
+        raise ValueError(f"Select a valid {label.lower()}.")
     if parsed <= 0:
         raise ValueError(f"Select a valid {label.lower()}.")
     return parsed
@@ -331,7 +410,15 @@ def authenticate_request():
         if scheme == "Bearer" and token:
             g.authenticated_user = _authenticated_user(token)
 
-    if request.path.startswith("/api/auth/login") or request.path == "/api/auth/csrf":
+    if request.path in {
+        "/api/auth/login",
+        "/api/auth/csrf",
+        "/api/auth/register",
+        "/api/auth/resend-verification",
+        "/api/auth/verify-email",
+    }:
+        return None
+    if request.path in {"/register", "/verify-email"}:
         return None
     if request.path.startswith("/api/"):
         if g.authenticated_user is None:
@@ -405,6 +492,202 @@ def api_auth_csrf():
     return _ok({"csrf_token": _ensure_csrf_token()}, "CSRF token ready")
 
 
+@app.post("/api/auth/register")
+@csrf_protected
+def api_auth_register():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _fail("A valid registration form is required.", "VALIDATION_ERROR", 400)
+    try:
+        full_name = _required_text(payload, "full_name", "Full name", 160)
+        email = _required_text(payload, "email", "Email", 254).lower()
+        password = payload.get("password")
+        if not _password_is_valid(password):
+            raise ValueError("Password must be between 12 and 128 characters.")
+        if (
+            email.count("@") != 1
+            or "." not in email.rsplit("@", 1)[1]
+            or any(char.isspace() for char in email)
+        ):
+            raise ValueError("Enter a valid email address.")
+    except ValueError as error:
+        return _fail(str(error), "VALIDATION_ERROR", 400)
+
+    if not app.config.get("SECRET_KEY"):
+        return _fail(
+            "Email registration is not configured. Set SESSION_SECRET first.",
+            "AUTH_CONFIGURATION_ERROR",
+            503,
+        )
+    if db.session.execute(
+        db.select(models.User.id).where(func.lower(models.User.email) == email)
+    ).scalar_one_or_none() is not None:
+        return _fail("An account already uses this email address.", "DUPLICATE_EMAIL", 409)
+
+    role = db.session.execute(
+        db.select(models.Role).where(models.Role.name == "student")
+    ).scalar_one_or_none()
+    if role is None:
+        return _fail(
+            "Role records are missing. Initialize the role catalogue first.",
+            "ROLE_CATALOG_MISSING",
+            409,
+        )
+
+    user = models.User(
+        role=role,
+        email=email,
+        full_name=full_name,
+        password_hash=generate_password_hash(password),
+        is_active=False,
+    )
+    db.session.add(user)
+    try:
+        db.session.flush()
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        db.session.add(models.EmailVerificationCode(
+            user_id=user.id,
+            code_hash=_email_otp_hash(user.id, code),
+            expires_at=now + EMAIL_OTP_LIFETIME,
+            sent_at=now,
+        ))
+        _send_verification_email(user, code)
+        db.session.commit()
+    except (smtplib.SMTPException, OSError, RuntimeError) as error:
+        db.session.rollback()
+        app.logger.error("Student verification email could not be sent: %s", error)
+        return _fail(
+            "Could not send the verification email. Check the SMTP configuration and try again.",
+            "EMAIL_DELIVERY_FAILED",
+            503,
+        )
+    except IntegrityError:
+        db.session.rollback()
+        return _fail("An account already uses this email address.", "DUPLICATE_EMAIL", 409)
+
+    response = _ok(
+        {"email": user.email},
+        "Registration received. Enter the six-digit code sent to your email.",
+    )
+    response.status_code = 201
+    return response
+
+
+@app.post("/api/auth/verify-email")
+@csrf_protected
+def api_auth_verify_email():
+    payload = request.get_json(silent=True)
+    email = payload.get("email") if isinstance(payload, dict) else None
+    code = payload.get("code") if isinstance(payload, dict) else None
+    if (
+        not isinstance(email, str)
+        or not email.strip()
+        or len(email.strip()) > 254
+        or not isinstance(code, str)
+        or re.fullmatch(r"[0-9]{6}", code) is None
+    ):
+        return _fail("Enter your email and the six-digit verification code.", "VALIDATION_ERROR", 400)
+    if not app.config.get("SECRET_KEY"):
+        return _fail(
+            "Email verification is not configured. Set SESSION_SECRET first.",
+            "AUTH_CONFIGURATION_ERROR",
+            503,
+        )
+    email = email.strip().lower()
+    user = db.session.execute(
+        db.select(models.User)
+        .join(models.Role)
+        .where(func.lower(models.User.email) == email, models.Role.name == "student")
+    ).scalar_one_or_none()
+    verification = (
+        db.session.get(models.EmailVerificationCode, user.id)
+        if user is not None and not user.is_active
+        else None
+    )
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if verification is None or verification.expires_at <= now:
+        return _fail("The code is invalid or expired. Request a new code.", "INVALID_OTP", 400)
+    if verification.attempt_count >= EMAIL_OTP_MAX_ATTEMPTS:
+        return _fail("Too many incorrect codes. Request a new code.", "OTP_ATTEMPTS_EXCEEDED", 429)
+
+    expected_hash = _email_otp_hash(user.id, code)
+    if not hmac.compare_digest(verification.code_hash, expected_hash):
+        verification.attempt_count += 1
+        db.session.commit()
+        if verification.attempt_count >= EMAIL_OTP_MAX_ATTEMPTS:
+            return _fail("Too many incorrect codes. Request a new code.", "OTP_ATTEMPTS_EXCEEDED", 429)
+        return _fail("The verification code is incorrect.", "INVALID_OTP", 400)
+
+    user.is_active = True
+    db.session.delete(verification)
+    db.session.commit()
+    return _ok({"email": user.email}, "Email verified. You can now sign in.")
+
+
+@app.post("/api/auth/resend-verification")
+@csrf_protected
+def api_auth_resend_verification():
+    payload = request.get_json(silent=True)
+    email = payload.get("email") if isinstance(payload, dict) else None
+    if not isinstance(email, str) or not email.strip() or len(email.strip()) > 254:
+        return _fail("Enter a valid email address.", "VALIDATION_ERROR", 400)
+    if not app.config.get("SECRET_KEY"):
+        return _fail(
+            "Email verification is not configured. Set SESSION_SECRET first.",
+            "AUTH_CONFIGURATION_ERROR",
+            503,
+        )
+    email = email.strip().lower()
+    user = db.session.execute(
+        db.select(models.User)
+        .join(models.Role)
+        .where(func.lower(models.User.email) == email, models.Role.name == "student")
+    ).scalar_one_or_none()
+    try:
+        if user is not None and not user.is_active:
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            verification = db.session.get(models.EmailVerificationCode, user.id)
+            if (
+                verification is not None
+                and now - verification.sent_at < EMAIL_OTP_RESEND_COOLDOWN
+            ):
+                return _fail(
+                    "Wait a minute before requesting another code.",
+                    "OTP_RESEND_COOLDOWN",
+                    429,
+                )
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            if verification is None:
+                verification = models.EmailVerificationCode(
+                    user_id=user.id,
+                    code_hash=_email_otp_hash(user.id, code),
+                    expires_at=now + EMAIL_OTP_LIFETIME,
+                    attempt_count=0,
+                    sent_at=now,
+                )
+                db.session.add(verification)
+            else:
+                verification.code_hash = _email_otp_hash(user.id, code)
+                verification.expires_at = now + EMAIL_OTP_LIFETIME
+                verification.attempt_count = 0
+                verification.sent_at = now
+            _send_verification_email(user, code)
+            db.session.commit()
+    except (smtplib.SMTPException, OSError, RuntimeError) as error:
+        db.session.rollback()
+        app.logger.error("Student verification email could not be resent: %s", error)
+        return _fail(
+            "Could not send the verification email. Check the SMTP configuration and try again.",
+            "EMAIL_DELIVERY_FAILED",
+            503,
+        )
+    return _ok(
+        {},
+        "If an unverified student account uses that email, a verification code has been sent.",
+    )
+
+
 @app.post("/api/auth/logout")
 @csrf_protected
 @login_required
@@ -424,7 +707,9 @@ def api_admin_account_options():
         db.select(models.Department).where(models.Department.is_active.is_(True)).order_by(models.Department.name)
     ).scalars()
     semesters = db.session.execute(
-        db.select(models.Semester).order_by(models.Semester.academic_year.desc(), models.Semester.term.desc())
+        db.select(models.Semester)
+        .where(models.Semester.is_active.is_(True))
+        .order_by(models.Semester.academic_year.desc(), models.Semester.term.desc())
     ).scalars()
     return _ok({
         "roles": list(ROLES),
@@ -519,6 +804,8 @@ def api_admin_users():
             semester = db.session.get(models.Semester, semester_id)
             if semester is None or semester.department_id != department_id:
                 raise ValueError("Select a semester from the chosen department.")
+            if not semester.is_active:
+                raise ValueError("Select an active semester.")
             if db.session.execute(
                 db.select(models.Student.id).where(models.Student.roll_number == roll_number)
             ).scalar_one_or_none() is not None:
@@ -533,7 +820,15 @@ def api_admin_users():
             )
         elif role_name == "mentor":
             employee_number = _required_text(payload, "employee_number", "Employee number", 32)
-            max_mentees = int(payload.get("max_mentees", 30))
+            max_mentees_value = payload.get("max_mentees", 30)
+            if isinstance(max_mentees_value, bool) or isinstance(max_mentees_value, float):
+                raise ValueError("Maximum mentees must be between 1 and 300.")
+            try:
+                max_mentees = int(max_mentees_value)
+            except (TypeError, ValueError):
+                raise ValueError("Maximum mentees must be between 1 and 300.") from None
+            if isinstance(max_mentees_value, str) and str(max_mentees) != max_mentees_value.strip():
+                raise ValueError("Maximum mentees must be between 1 and 300.")
             if not 1 <= max_mentees <= 300:
                 raise ValueError("Maximum mentees must be between 1 and 300.")
             if db.session.execute(
@@ -738,8 +1033,14 @@ def api_mentor_students():
     if args.get("sort") in ("roll_no", "full_name", "attendance"):
         rows = sorted(rows, key=lambda r: r[args["sort"]], reverse=args.get("order") == "desc")
 
-    per_page = max(1, int(args.get("per_page", 10)))
-    start = (max(1, int(args.get("page", 1))) - 1) * per_page
+    try:
+        per_page = int(args.get("per_page", 10))
+        page = int(args.get("page", 1))
+    except (TypeError, ValueError):
+        return _fail("Pagination values must be positive integers.", "VALIDATION_ERROR", 400)
+    if per_page < 1 or per_page > 100 or page < 1:
+        return _fail("Pagination values must be positive integers (per_page maximum: 100).", "VALIDATION_ERROR", 400)
+    start = (page - 1) * per_page
     return _ok({"items": rows[start:start + per_page], "total": len(rows)})
 
 
@@ -749,5 +1050,3 @@ def api_mentor_students():
 # ======================================
 if __name__ == "__main__":
     app.run(debug=os.getenv("FLASK_DEBUG", "false").lower() in {"1", "true", "yes"})
-    
-    

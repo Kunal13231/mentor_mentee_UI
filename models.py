@@ -522,3 +522,23 @@ class AuditLog(TimestampMixin, db.Model):
     details: Mapped[dict | None] = mapped_column(JSON)
 
     actor: Mapped["User | None"] = relationship(back_populates="audit_events")
+
+
+class EmailVerificationCode(db.Model):
+    __tablename__ = "email_verification_codes"
+    __table_args__ = mysql_table_args(
+        CheckConstraint(
+            "attempt_count BETWEEN 0 AND 5",
+            name="ck_email_verification_attempt_count",
+        )
+    )
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    attempt_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

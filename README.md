@@ -179,6 +179,16 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 Paste the generated output directly into the local `.env`; do not share or commit it.
 
+Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM`
+in `.env` to enable student registration email. Port `587` uses STARTTLS; port
+`465` uses SSL. Use an SMTP app password where your mail provider requires one.
+Students can create an account from the **Create an account** link on the login
+page; they must enter the emailed six-digit code within 10 minutes before they
+can sign in. Codes expire after 10 minutes, allow five attempts, and can be
+resent once per minute from the verification page.
+After updating an existing installation, run `python -m flask --app app db upgrade`
+to create the OTP storage table before starting the app.
+
 ### 7. Apply migrations and demo data
 
 ```powershell

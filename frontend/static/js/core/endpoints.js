@@ -1,6 +1,9 @@
 // Single source of truth for the REST contract the UI depends on.
 export const endpoints = {
   login: "/api/auth/login",
+  register: "/api/auth/register",
+  verifyEmail: "/api/auth/verify-email",
+  resendVerification: "/api/auth/resend-verification",
   changePassword: "/api/auth/change-password",
   me: "/api/auth/me",
   notifications: "/api/notifications",

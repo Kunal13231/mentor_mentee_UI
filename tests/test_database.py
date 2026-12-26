@@ -1,6 +1,9 @@
 import unittest
 from datetime import date, datetime, time, timedelta, timezone
 import os
+import smtplib
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from flask import Flask
 from sqlalchemy import event
@@ -17,6 +20,8 @@ from app import (
     AUTH_USER_ID_KEY,
     REVOKED_ACCESS_TOKEN_NONCES,
     ROLE_PAGES,
+    _send_verification_email,
+    _ok,
     app,
 )
 from extensions import db
@@ -25,6 +30,7 @@ from models import (
     AuditLog,
     ClassSession,
     Department,
+    EmailVerificationCode,
     FingerprintMapping,
     Instruction,
     IoTDevice,
@@ -617,6 +623,173 @@ class ExistingFrontendContractTests(unittest.TestCase):
             302,
         )
 
+    def test_student_registration_requires_email_verification(self):
+        register_page = self.client.get("/register")
+        self.assertEqual(register_page.status_code, 200)
+        self.assertIn(b"Student registration", register_page.data)
+        csrf_token = self.client.get("/api/auth/csrf").json["data"]["csrf_token"]
+        headers = {"X-CSRF-Token": csrf_token}
+        registration = {
+            "full_name": "New Student",
+            "email": "new.student.integration@example.edu",
+            "password": "NewStudentInitial!Password123",
+        }
+
+        with patch("app._send_verification_email") as send_email:
+            response = self.client.post(
+                "/api/auth/register",
+                json=registration,
+                headers=headers,
+            )
+        self.assertEqual(response.status_code, 201)
+        self.assertNotIn("code", response.json["data"])
+        self.assertEqual(send_email.call_count, 1)
+        sent_user, sent_code = send_email.call_args.args
+        self.assertEqual(sent_user.email, registration["email"])
+        self.assertRegex(sent_code, r"^[0-9]{6}$")
+        self.assertEqual(self.client.get("/verify-email").status_code, 200)
+
+        with app.app_context():
+            new_user = db.session.execute(
+                db.select(User).where(User.email == registration["email"])
+            ).scalar_one()
+            self.assertFalse(new_user.is_active)
+            self.assertEqual(new_user.role.name, "student")
+            self.assertIsNone(new_user.student_profile)
+            self.assertTrue(
+                check_password_hash(new_user.password_hash, registration["password"])
+            )
+            new_user_id = new_user.id
+
+        unverified_login = self.login(registration["email"], registration["password"])
+        self.assertEqual(unverified_login.status_code, 401)
+
+        invalid_format = self.client.post(
+            "/api/auth/verify-email",
+            json={"email": registration["email"], "code": "invalid"},
+            headers=headers,
+        )
+        self.assertEqual(invalid_format.status_code, 400)
+        self.assertEqual(invalid_format.json["error_code"], "VALIDATION_ERROR")
+
+        wrong_code = f"{(int(sent_code) + 1) % 1_000_000:06d}"
+        for attempt in range(5):
+            invalid_code = self.client.post(
+                "/api/auth/verify-email",
+                json={"email": registration["email"], "code": wrong_code},
+                headers=headers,
+            )
+            expected_status = 429 if attempt == 4 else 400
+            self.assertEqual(invalid_code.status_code, expected_status)
+
+        with app.app_context():
+            verification = db.session.get(EmailVerificationCode, new_user_id)
+            verification.expires_at = datetime.now(timezone.utc).replace(
+                tzinfo=None
+            ) - timedelta(seconds=1)
+            db.session.commit()
+
+        expired_code = self.client.post(
+            "/api/auth/verify-email",
+            json={"email": registration["email"], "code": sent_code},
+            headers=headers,
+        )
+        self.assertEqual(expired_code.status_code, 400)
+        self.assertEqual(expired_code.json["error_code"], "INVALID_OTP")
+
+        too_soon = self.client.post(
+            "/api/auth/resend-verification",
+            json={"email": registration["email"]},
+            headers=headers,
+        )
+        self.assertEqual(too_soon.status_code, 429)
+        with app.app_context():
+            verification = db.session.get(EmailVerificationCode, new_user_id)
+            verification.sent_at = datetime.now(timezone.utc).replace(
+                tzinfo=None
+            ) - timedelta(seconds=61)
+            db.session.commit()
+
+        with patch("app._send_verification_email") as send_email:
+            resent = self.client.post(
+                "/api/auth/resend-verification",
+                json={"email": registration["email"]},
+                headers=headers,
+            )
+        self.assertEqual(resent.status_code, 200)
+        self.assertEqual(send_email.call_count, 1)
+        resent_code = send_email.call_args.args[1]
+
+        verified = self.client.post(
+            "/api/auth/verify-email",
+            json={"email": registration["email"], "code": resent_code},
+            headers=headers,
+        )
+        self.assertEqual(verified.status_code, 200)
+        invalid_verification = self.client.post(
+            "/api/auth/verify-email",
+            json={"email": registration["email"], "code": resent_code},
+            headers=headers,
+        )
+        self.assertEqual(invalid_verification.status_code, 400)
+        verified_login = self.login(registration["email"], registration["password"])
+        self.assertEqual(verified_login.status_code, 200)
+
+    def test_student_registration_fails_cleanly_when_email_cannot_be_sent(self):
+        csrf_token = self.client.get("/api/auth/csrf").json["data"]["csrf_token"]
+        with patch(
+            "app._send_verification_email",
+            side_effect=RuntimeError("SMTP is not configured"),
+        ):
+            response = self.client.post(
+                "/api/auth/register",
+                json={
+                    "full_name": "No Email Student",
+                    "email": "no.email.integration@example.edu",
+                    "password": "NoEmailInitial!Password123",
+                },
+                headers={"X-CSRF-Token": csrf_token},
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json["error_code"], "EMAIL_DELIVERY_FAILED")
+        with app.app_context():
+            self.assertIsNone(
+                db.session.execute(
+                    db.select(User.id).where(
+                        User.email == "no.email.integration@example.edu"
+                    )
+                ).scalar_one_or_none()
+            )
+
+    def test_smtp_disconnect_reports_stage_without_password(self):
+        settings = {
+            "SMTP_HOST": "smtp.example.test",
+            "SMTP_PORT": "587",
+            "SMTP_USER": "student@example.test",
+            "SMTP_PASSWORD": "test-app-password",
+            "SMTP_FROM": "student@example.test",
+        }
+        with (
+            patch.dict(os.environ, settings),
+            patch("app.smtplib.SMTP") as smtp,
+            app.test_request_context("/", base_url="http://localhost"),
+        ):
+            smtp_server = smtp.return_value.__enter__.return_value
+            smtp_server.login.side_effect = smtplib.SMTPServerDisconnected(
+                "Connection unexpectedly closed"
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, "SMTP authentication failed \\(SMTPServerDisconnected\\)"
+            ) as raised:
+                _send_verification_email(
+                    SimpleNamespace(
+                        email="student@example.test",
+                        full_name="Test Student",
+                    ),
+                    "123456",
+                )
+        self.assertNotIn(settings["SMTP_PASSWORD"], str(raised.exception))
+
     def test_authentication_security_contracts(self):
         with self.client.session_transaction() as browser_session:
             browser_session.clear()
@@ -788,6 +961,77 @@ class ExistingFrontendContractTests(unittest.TestCase):
                 "/api/auth/logout",
                 headers={"X-CSRF-Token": login.json["data"]["csrf_token"]},
             )
+
+    def test_empty_api_data_and_malformed_pagination_are_handled(self):
+        with app.test_request_context():
+            self.assertEqual(_ok([]).json["data"], [])
+
+        mentor_login = self.login(
+            "mentor.integration@example.edu",
+            "MentorInitial!Password123",
+        )
+        headers = {
+            "Authorization": f"Bearer {mentor_login.json['data']['access_token']}"
+        }
+        malformed_page = self.client.get(
+            "/api/mentors/me/students?page=not-a-number",
+            headers=headers,
+        )
+        self.assertEqual(malformed_page.status_code, 400)
+        self.assertEqual(malformed_page.json["error_code"], "VALIDATION_ERROR")
+
+        oversized_page = self.client.get(
+            "/api/mentors/me/students?per_page=101",
+            headers=headers,
+        )
+        self.assertEqual(oversized_page.status_code, 400)
+        self.assertEqual(oversized_page.json["error_code"], "VALIDATION_ERROR")
+
+    def test_fractional_account_values_are_rejected(self):
+        admin_login = self.login(
+            "admin.integration@example.edu",
+            "AdminInitial!Password123",
+        )
+        if admin_login.status_code != 200:
+            admin_login = self.login(
+                "admin.integration@example.edu",
+                "AdminCliReset!Password789",
+            )
+        headers = {
+            "Authorization": f"Bearer {admin_login.json['data']['access_token']}",
+            "X-CSRF-Token": admin_login.json["data"]["csrf_token"],
+        }
+        fractional_department = self.client.post(
+            "/api/admin/users",
+            json={
+                "full_name": "Fractional Department User",
+                "email": "fractional.department@example.edu",
+                "role": "mentor",
+                "password": "FractionalInitial!Password123",
+                "department_id": 1.5,
+                "employee_number": "M-FRACTION-01",
+                "max_mentees": 15,
+            },
+            headers=headers,
+        )
+        self.assertEqual(fractional_department.status_code, 400)
+        self.assertEqual(fractional_department.json["error_code"], "VALIDATION_ERROR")
+
+        fractional_mentees = self.client.post(
+            "/api/admin/users",
+            json={
+                "full_name": "Fractional Mentee User",
+                "email": "fractional.mentees@example.edu",
+                "role": "mentor",
+                "password": "FractionalInitial!Password123",
+                "department_id": self.department_id,
+                "employee_number": "M-FRACTION-02",
+                "max_mentees": 15.5,
+            },
+            headers=headers,
+        )
+        self.assertEqual(fractional_mentees.status_code, 400)
+        self.assertEqual(fractional_mentees.json["error_code"], "VALIDATION_ERROR")
 
     def test_mock_api_contracts_remain_unchanged(self):
         response = self.client.get("/api/tasks")
