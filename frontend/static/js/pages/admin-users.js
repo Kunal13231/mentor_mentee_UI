@@ -6,10 +6,14 @@ const $ = (id) => document.getElementById(id);
 const dialog = $("workspace-dialog");
 const form = $("workspace-form");
 const dialogMessage = $("workspace-dialog-message");
+const passwordDialog = $("admin-password-dialog");
+const passwordForm = $("admin-password-form");
+const passwordMessage = $("admin-password-message");
 const search = $("workspace-search");
 const statusFilter = $("workspace-status");
 let users = [];
 let options = { roles: [], departments: [], semesters: [] };
+let passwordUser = null;
 
 $("workspace-title").textContent = "User accounts";
 $("workspace-description").textContent = "Create database-backed accounts for Students, Mentors, Staff, HODs, and Admins.";
@@ -51,7 +55,7 @@ function renderUsers() {
   $("workspace-table-head").innerHTML = `
     <tr>
       <th scope="col">Name</th><th scope="col">Email</th>
-      <th scope="col">Role</th><th scope="col">Department</th><th scope="col">Status</th>
+      <th scope="col">Role</th><th scope="col">Department</th><th scope="col">Status</th><th scope="col">Actions</th>
     </tr>`;
   $("workspace-table-body").innerHTML = rows.map((user) => `
     <tr>
@@ -60,6 +64,7 @@ function renderUsers() {
       <td>${escapeHtml(user.role.toUpperCase())}</td>
       <td>${escapeHtml(user.department)}</td>
       <td><span class="record-status ${user.status === "Active" ? "ok" : "warn"}">${escapeHtml(user.status)}</span></td>
+      <td><button class="btn btn-outline-secondary btn-sm" type="button" data-change-password="${escapeHtml(user.id)}">Change password</button></td>
     </tr>
   `).join("");
   $("workspace-empty").classList.toggle("d-none", rows.length > 0);
@@ -93,9 +98,15 @@ function renderRoleFields(role) {
   if (role === "student") {
     root.innerHTML = `
       ${departmentSelect()}
-      <label>Semester<select class="form-select" name="semester_id" required><option value="">Select semester</option></select></label>
-      <label>Roll number<input class="form-control" name="roll_number" maxlength="32" required></label>
-      <label>Division<input class="form-control" name="division" maxlength="16" required></label>`;
+      <label>Enrollment number<input class="form-control" name="enrollment_number" maxlength="32" placeholder="Optional; select from imported roster"></label>
+      <label>Semester<select class="form-select" name="semester_id"><option value="">Not assigned yet</option></select></label>
+      <label>Roll number<input class="form-control" name="roll_number" maxlength="32"></label>
+      <label>Division<input class="form-control" name="division" maxlength="16" placeholder="Optional"></label>
+      <label>Guardian name<input class="form-control" name="guardian_name" maxlength="160"></label>
+      <label>Guardian country code<input class="form-control" name="guardian_country_code" inputmode="tel" placeholder="+91" maxlength="4"></label>
+      <label>Guardian WhatsApp number<input class="form-control" name="guardian_whatsapp_number" type="tel" inputmode="tel" maxlength="32"></label>
+      <label class="form-check"><input class="form-check-input" name="guardian_whatsapp_consent" type="checkbox"><span class="form-check-label">Guardian consent recorded</span></label>
+      <label class="form-check"><input class="form-check-input" name="guardian_notifications_enabled" type="checkbox"><span class="form-check-label">Enable WhatsApp notifications</span></label>`;
   } else if (role === "mentor") {
     root.innerHTML = `
       ${departmentSelect()}
@@ -155,6 +166,9 @@ async function createUser(event) {
   for (const key of ["department_id", "semester_id", "max_mentees"]) {
     if (values[key]) values[key] = Number(values[key]);
   }
+  for (const key of ["guardian_whatsapp_consent", "guardian_notifications_enabled"]) {
+    values[key] = form.elements.namedItem(key)?.checked === true;
+  }
 
   const button = $("create-user-submit");
   setBusy(button, true, "Creating account");
@@ -166,6 +180,42 @@ async function createUser(event) {
     await loadUsers();
   } catch (error) {
     showDialogMessage(error.message);
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+function openPasswordDialog(user) {
+  passwordUser = user;
+  passwordForm.reset();
+  passwordMessage.className = "d-none";
+  $("admin-password-user").textContent = `${user.full_name} · ${user.role.toUpperCase()} · ${user.email}`;
+  passwordDialog.showModal();
+}
+
+async function changeUserPassword(event) {
+  event.preventDefault();
+  if (!passwordForm.reportValidity()) return;
+  const password = passwordForm.elements.password.value;
+  if (password !== passwordForm.elements.confirm_password.value) {
+    passwordMessage.textContent = "The password entries do not match.";
+    passwordMessage.className = "alert alert-danger";
+    return;
+  }
+  const button = $("admin-password-submit");
+  setBusy(button, true, "Updating password");
+  try {
+    const result = await api.post(
+      endpoints.admin.userPassword(passwordUser.id),
+      { password }
+    );
+    passwordDialog.close();
+    toast(result.message, "success");
+    passwordForm.reset();
+  } catch (error) {
+    passwordMessage.textContent = error.message;
+    passwordMessage.className = "alert alert-danger";
+  } finally {
     setBusy(button, false);
   }
 }
@@ -201,6 +251,15 @@ async function init() {
   search.addEventListener("input", renderUsers);
   statusFilter.addEventListener("change", renderUsers);
   form.addEventListener("submit", createUser);
+  $("workspace-table-body").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-change-password]");
+    if (button) {
+      const user = users.find((item) => item.id === Number(button.dataset.changePassword));
+      if (user) openPasswordDialog(user);
+    }
+  });
+  passwordForm.addEventListener("submit", changeUserPassword);
+  $("admin-password-cancel").addEventListener("click", () => passwordDialog.close());
   try {
     await loadOptions();
     await loadUsers();

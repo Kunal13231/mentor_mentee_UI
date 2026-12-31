@@ -3,3 +3,4 @@ Flask-SQLAlchemy>=3.1,<4
 Flask-Migrate>=4.0,<5
 mysql-connector-python>=9.0,<10
 python-dotenv>=1.0,<2
+requests>=2.32,<3

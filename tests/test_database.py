@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from flask import Flask
-from sqlalchemy import event
+from sqlalchemy import event, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CreateTable
 from sqlalchemy.dialects import mysql
@@ -20,6 +20,8 @@ from app import (
     AUTH_USER_ID_KEY,
     REVOKED_ACCESS_TOKEN_NONCES,
     ROLE_PAGES,
+    _create_initial_admin,
+    _import_student_roster,
     _send_verification_email,
     _ok,
     app,
@@ -30,17 +32,18 @@ from models import (
     AuditLog,
     ClassSession,
     Department,
-    EmailVerificationCode,
     FingerprintMapping,
     Instruction,
     IoTDevice,
     Mentor,
     MentorAssignment,
     Notification,
+    PendingStudentRegistration,
     Role,
     Semester,
     Staff,
     Student,
+    StudentEnrollmentRegistry,
     Subject,
     Task,
     TaskSubmission,
@@ -254,6 +257,71 @@ class DatabaseModelTests(unittest.TestCase):
             "fingerprint_mapping": fingerprint_mapping,
         }
 
+    def test_initial_admin_bootstrap_creates_roles_and_department_once(self):
+        db.session.rollback()
+        db.session.remove()
+        db.drop_all()
+        db.create_all()
+
+        user = _create_initial_admin(
+            "first.admin@example.edu",
+            "First Administrator",
+            "BootstrapAdmin!Password123",
+        )
+        self.assertEqual(user.role.name, "admin")
+        self.assertIsNone(user.department_id)
+        self.assertEqual(
+            db.session.execute(db.select(func.count(Role.id))).scalar_one(),
+            5,
+        )
+        department = db.session.execute(
+            db.select(Department).where(Department.code == "CO")
+        ).scalar_one()
+        self.assertEqual(department.name, "Computer Engineering")
+        self.assertEqual(
+            db.session.execute(db.select(func.count(Student.id))).scalar_one(),
+            0,
+        )
+        with self.assertRaisesRegex(ValueError, "only before any user exists"):
+            _create_initial_admin(
+                "second.admin@example.edu",
+                "Second Administrator",
+                "BootstrapAdmin!Password123",
+            )
+
+    def test_supplied_roster_imports_only_registry_entries(self):
+        department = Department(code="CO", name="Computer Engineering")
+        db.session.add(department)
+        db.session.query(AttendanceRecord).delete()
+        db.session.commit()
+        roster_path = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)),
+            "student_enrollment_roster.csv",
+        )
+
+        _import_student_roster(roster_path)
+
+        self.assertEqual(
+            db.session.execute(
+                db.select(func.count(StudentEnrollmentRegistry.enrollment_number))
+            ).scalar_one(),
+            67,
+        )
+        self.assertEqual(
+            db.session.execute(
+                db.select(func.count(AttendanceRecord.id))
+            ).scalar_one(),
+            0,
+        )
+        self.assertEqual(
+            db.session.execute(
+                db.select(func.count(Student.id)).where(
+                    Student.enrollment_number.is_not(None)
+                )
+            ).scalar_one(),
+            0,
+        )
+
     def assert_integrity_error(self, record):
         db.session.add(record)
         with self.assertRaises(IntegrityError):
@@ -413,6 +481,21 @@ class ExistingFrontendContractTests(unittest.TestCase):
     def setUp(self):
         self.client = app.test_client()
         REVOKED_ACCESS_TOKEN_NONCES.clear()
+        fixture_passwords = {
+            "admin.integration@example.edu": "AdminInitial!Password123",
+            "student.integration@example.edu": "StudentInitial!Password123",
+            "mentor.integration@example.edu": "MentorInitial!Password123",
+            "staff.integration@example.edu": "StaffInitial!Password123",
+            "hod.integration@example.edu": "HodInitial!Password123",
+            "inactive.integration@example.edu": "InactiveInitial!Password123",
+        }
+        with app.app_context():
+            for email, password in fixture_passwords.items():
+                user = db.session.execute(
+                    db.select(User).where(User.email == email)
+                ).scalar_one()
+                user.password_hash = generate_password_hash(password)
+            db.session.commit()
         with self.client.session_transaction() as browser_session:
             browser_session["_csrf_token"] = "test-csrf-token"
 
@@ -421,7 +504,7 @@ class ExistingFrontendContractTests(unittest.TestCase):
         token = csrf.json["data"]["csrf_token"]
         return self.client.post(
             "/api/auth/login",
-            json={"email": email, "password": password},
+            json={"identifier": email, "password": password},
             headers={"X-CSRF-Token": token},
         )
 
@@ -630,10 +713,22 @@ class ExistingFrontendContractTests(unittest.TestCase):
         csrf_token = self.client.get("/api/auth/csrf").json["data"]["csrf_token"]
         headers = {"X-CSRF-Token": csrf_token}
         registration = {
-            "full_name": "New Student",
+            "enrollment_number": "STUD-REG-01",
             "email": "new.student.integration@example.edu",
-            "password": "NewStudentInitial!Password123",
         }
+        with app.app_context():
+            db.session.add(StudentEnrollmentRegistry(
+                enrollment_number=registration["enrollment_number"],
+                full_name="Roster Student",
+                department_id=self.department_id,
+            ))
+            db.session.commit()
+
+        lookup = self.client.get(
+            f"/api/auth/enrollments/{registration['enrollment_number']}"
+        )
+        self.assertEqual(lookup.status_code, 200)
+        self.assertEqual(lookup.json["data"]["full_name"], "Roster Student")
 
         with patch("app._send_verification_email") as send_email:
             response = self.client.post(
@@ -646,22 +741,22 @@ class ExistingFrontendContractTests(unittest.TestCase):
         self.assertEqual(send_email.call_count, 1)
         sent_user, sent_code = send_email.call_args.args
         self.assertEqual(sent_user.email, registration["email"])
+        self.assertEqual(sent_user.full_name, "Roster Student")
         self.assertRegex(sent_code, r"^[0-9]{6}$")
         self.assertEqual(self.client.get("/verify-email").status_code, 200)
 
         with app.app_context():
-            new_user = db.session.execute(
-                db.select(User).where(User.email == registration["email"])
-            ).scalar_one()
-            self.assertFalse(new_user.is_active)
-            self.assertEqual(new_user.role.name, "student")
-            self.assertIsNone(new_user.student_profile)
-            self.assertTrue(
-                check_password_hash(new_user.password_hash, registration["password"])
+            pending = db.session.get(
+                PendingStudentRegistration, registration["enrollment_number"]
             )
-            new_user_id = new_user.id
+            self.assertIsNotNone(pending)
+            self.assertIsNone(db.session.execute(
+                db.select(User.id).where(User.email == registration["email"])
+            ).scalar_one_or_none())
 
-        unverified_login = self.login(registration["email"], registration["password"])
+        unverified_login = self.login(
+            registration["enrollment_number"], "SomePassword!123"
+        )
         self.assertEqual(unverified_login.status_code, 401)
 
         invalid_format = self.client.post(
@@ -683,7 +778,9 @@ class ExistingFrontendContractTests(unittest.TestCase):
             self.assertEqual(invalid_code.status_code, expected_status)
 
         with app.app_context():
-            verification = db.session.get(EmailVerificationCode, new_user_id)
+            verification = db.session.get(
+                PendingStudentRegistration, registration["enrollment_number"]
+            )
             verification.expires_at = datetime.now(timezone.utc).replace(
                 tzinfo=None
             ) - timedelta(seconds=1)
@@ -704,7 +801,9 @@ class ExistingFrontendContractTests(unittest.TestCase):
         )
         self.assertEqual(too_soon.status_code, 429)
         with app.app_context():
-            verification = db.session.get(EmailVerificationCode, new_user_id)
+            verification = db.session.get(
+                PendingStudentRegistration, registration["enrollment_number"]
+            )
             verification.sent_at = datetime.now(timezone.utc).replace(
                 tzinfo=None
             ) - timedelta(seconds=61)
@@ -726,17 +825,67 @@ class ExistingFrontendContractTests(unittest.TestCase):
             headers=headers,
         )
         self.assertEqual(verified.status_code, 200)
+        setup_token = verified.json["data"]["setup_token"]
         invalid_verification = self.client.post(
             "/api/auth/verify-email",
             json={"email": registration["email"], "code": resent_code},
             headers=headers,
         )
-        self.assertEqual(invalid_verification.status_code, 400)
-        verified_login = self.login(registration["email"], registration["password"])
+        self.assertEqual(invalid_verification.status_code, 409)
+        password = "NewStudentInitial!Password123"
+        complete = self.client.post(
+            "/api/auth/complete-registration",
+            json={"setup_token": setup_token, "password": password},
+            headers=headers,
+        )
+        self.assertEqual(complete.status_code, 200)
+        verified_login = self.login(registration["enrollment_number"], password)
         self.assertEqual(verified_login.status_code, 200)
+        student_headers = {
+            "Authorization": (
+                f"Bearer {verified_login.json['data']['access_token']}"
+            )
+        }
+        summary = self.client.get(
+            "/api/attendance/student/me/summary", headers=student_headers
+        )
+        history = self.client.get(
+            "/api/attendance/student/me/history", headers=student_headers
+        )
+        self.assertEqual(summary.json["data"]["overall"], 0)
+        self.assertEqual(summary.json["data"]["present"], 0)
+        self.assertEqual(summary.json["data"]["absent"], 0)
+        self.assertEqual(history.json["data"]["total"], 0)
+        with app.app_context():
+            student_user = db.session.execute(
+                db.select(User).where(User.email == registration["email"])
+            ).scalar_one()
+            student_profile = student_user.student_profile
+            self.assertTrue(student_user.is_active)
+            self.assertEqual(student_user.full_name, "Roster Student")
+            self.assertEqual(student_profile.enrollment_number, registration["enrollment_number"])
+            self.assertIsNone(student_profile.semester_id)
+            self.assertEqual(student_profile.division, "")
+            self.assertTrue(check_password_hash(student_user.password_hash, password))
+            self.assertEqual(
+                db.session.execute(
+                    db.select(StudentEnrollmentRegistry.student_id).where(
+                        StudentEnrollmentRegistry.enrollment_number
+                        == registration["enrollment_number"]
+                    )
+                ).scalar_one(),
+                student_profile.id,
+            )
 
     def test_student_registration_fails_cleanly_when_email_cannot_be_sent(self):
         csrf_token = self.client.get("/api/auth/csrf").json["data"]["csrf_token"]
+        with app.app_context():
+            db.session.add(StudentEnrollmentRegistry(
+                enrollment_number="STUD-NOEMAIL-01",
+                full_name="No Email Student",
+                department_id=self.department_id,
+            ))
+            db.session.commit()
         with patch(
             "app._send_verification_email",
             side_effect=RuntimeError("SMTP is not configured"),
@@ -744,9 +893,8 @@ class ExistingFrontendContractTests(unittest.TestCase):
             response = self.client.post(
                 "/api/auth/register",
                 json={
-                    "full_name": "No Email Student",
+                    "enrollment_number": "STUD-NOEMAIL-01",
                     "email": "no.email.integration@example.edu",
-                    "password": "NoEmailInitial!Password123",
                 },
                 headers={"X-CSRF-Token": csrf_token},
             )
@@ -760,6 +908,60 @@ class ExistingFrontendContractTests(unittest.TestCase):
                     )
                 ).scalar_one_or_none()
             )
+            self.assertIsNone(
+                db.session.get(
+                    PendingStudentRegistration, "STUD-NOEMAIL-01"
+                )
+            )
+
+    def test_admin_can_change_any_role_password(self):
+        admin_login = self.login(
+            "admin.integration@example.edu",
+            "AdminInitial!Password123",
+        )
+        admin_headers = {
+            "Authorization": f"Bearer {admin_login.json['data']['access_token']}",
+            "X-CSRF-Token": admin_login.json["data"]["csrf_token"],
+        }
+        with app.app_context():
+            staff_user = db.session.execute(
+                db.select(User).where(User.email == "staff.integration@example.edu")
+            ).scalar_one()
+            staff_id = staff_user.id
+
+        updated_password = "AdminSetStaff!Password123"
+        response = self.client.post(
+            f"/api/admin/users/{staff_id}/password",
+            json={"password": updated_password},
+            headers=admin_headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        old_password = self.login(
+            "staff.integration@example.edu",
+            "StaffInitial!Password123",
+        )
+        new_password = self.login(
+            "staff.integration@example.edu",
+            updated_password,
+        )
+        self.assertEqual(old_password.status_code, 401)
+        self.assertEqual(new_password.status_code, 200)
+        refreshed_admin = self.login(
+            "admin.integration@example.edu",
+            "AdminInitial!Password123",
+        )
+        admin_headers = {
+            "Authorization": (
+                f"Bearer {refreshed_admin.json['data']['access_token']}"
+            ),
+            "X-CSRF-Token": refreshed_admin.json["data"]["csrf_token"],
+        }
+        restore = self.client.post(
+            f"/api/admin/users/{staff_id}/password",
+            json={"password": "StaffInitial!Password123"},
+            headers=admin_headers,
+        )
+        self.assertEqual(restore.status_code, 200)
 
     def test_smtp_disconnect_reports_stage_without_password(self):
         settings = {
@@ -961,6 +1163,27 @@ class ExistingFrontendContractTests(unittest.TestCase):
                 "/api/auth/logout",
                 headers={"X-CSRF-Token": login.json["data"]["csrf_token"]},
             )
+
+    def test_student_dashboard_logout_csrf_clears_redirect_session(self):
+        login = self.login(
+            "student.integration@example.edu",
+            "StudentInitial!Password123",
+        )
+        csrf_token = login.json["data"]["csrf_token"]
+        dashboard = self.client.get("/student/dashboard")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(
+            f'<meta name="csrf-token" content="{csrf_token}">',
+            dashboard.get_data(as_text=True),
+        )
+
+        logout = self.client.post(
+            "/api/auth/logout",
+            headers={"X-CSRF-Token": csrf_token},
+        )
+        self.assertEqual(logout.status_code, 200)
+        login_page = self.client.get("/login")
+        self.assertEqual(login_page.status_code, 200)
 
     def test_empty_api_data_and_malformed_pagination_are_handled(self):
         with app.test_request_context():

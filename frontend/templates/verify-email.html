@@ -25,11 +25,9 @@
       <div>
         <h1 class="auth-title">Verify your email</h1>
         <p id="verification-message" class="alert alert-info" role="status" aria-live="polite">Enter the six-digit code sent to your email. It expires in 10 minutes.</p>
+        <p class="small text-muted">Registration for <strong id="verification-enrollment"></strong></p>
         <form id="verification-form" novalidate>
-          <div class="mb-3">
-            <label for="verification-email" class="form-label">Email</label>
-            <input id="verification-email" class="form-control" type="email" autocomplete="email" required>
-          </div>
+          <input id="verification-email" type="hidden">
           <div class="mb-3">
             <label for="verification-code" class="form-label">Email code</label>
             <input id="verification-code" class="form-control" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
@@ -37,6 +35,18 @@
           </div>
           <button id="verify-email-submit" type="submit" class="btn btn-primary w-100">Verify and continue</button>
           <button id="resend-verification-submit" type="button" class="btn btn-outline-secondary w-100 mt-2">Resend code</button>
+        </form>
+        <form id="password-setup-form" class="d-none" novalidate>
+          <div class="mb-3">
+            <label for="setup-password" class="form-label">Create password</label>
+            <input id="setup-password" class="form-control" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
+            <div class="form-text">Use 12–128 characters.</div>
+          </div>
+          <div class="mb-3">
+            <label for="setup-password-confirm" class="form-label">Confirm password</label>
+            <input id="setup-password-confirm" class="form-control" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
+          </div>
+          <button id="password-setup-submit" type="submit" class="btn btn-primary w-100">Set password</button>
         </form>
         <a id="verification-login" href="/login" class="btn btn-primary w-100 d-none">Go to sign in</a>
       </div>

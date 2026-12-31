@@ -51,6 +51,7 @@ async function request(method, url, { params, body } = {}) {
 export const api = {
   get: (url, params) => request("GET", url, { params }),
   post: (url, body) => request("POST", url, { body }),
+  put: (url, body) => request("PUT", url, { body }),
   patch: (url, body) => request("PATCH", url, { body }),
   del: (url) => request("DELETE", url),
 };

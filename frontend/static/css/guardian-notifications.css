@@ -1,0 +1,81 @@
+.guardian-page { gap: 16px; }
+
+.guardian-metrics { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+
+.guardian-toolbar { flex-wrap: wrap; }
+
+.guardian-date-filter {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.guardian-date-filter input { min-width: 140px; }
+
+.guardian-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.guardian-empty {
+  padding: 22px;
+  border: 1px dashed var(--glass-edge);
+  border-radius: 14px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 12px;
+}
+
+.guardian-status {
+  display: inline-flex;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.guardian-status.failed,
+.guardian-status.skipped { color: #b54735; background: rgba(207, 75, 54, .1); }
+.guardian-status.delivered,
+.guardian-status.read { color: #18794e; background: rgba(31, 160, 99, .1); }
+.guardian-status.mocked { color: #8b6714; background: rgba(211, 165, 48, .13); }
+
+.guardian-row-action {
+  min-width: 82px;
+  white-space: nowrap;
+}
+
+.guardian-subtext {
+  display: block;
+  margin-top: 3px;
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.guardian-dialog { width: min(520px, calc(100vw - 28px)); }
+.guardian-dialog .workspace-form { margin-top: 14px; }
+.guardian-dialog .form-check { display: flex; align-items: center; gap: 8px; }
+.guardian-dialog .form-check-input { margin: 0; }
+.guardian-dialog .form-check-label { margin: 0; }
+
+@media (max-width: 900px) {
+  .guardian-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 600px) {
+  .guardian-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .guardian-toolbar > * { flex: 1 1 42%; }
+  .guardian-toolbar .workspace-search { flex-basis: 100%; }
+  .guardian-date-filter input { min-width: 0; width: 100%; }
+  .guardian-pagination { justify-content: space-between; }
+}

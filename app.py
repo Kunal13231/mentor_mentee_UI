@@ -1,18 +1,22 @@
 import hashlib
 import hmac
+import json
 import os
 import re
 import smtplib
+import time
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from functools import wraps
 import secrets
+from types import SimpleNamespace
 
 import click
+import csv
 from dotenv import load_dotenv
 from flask import Flask, g, jsonify, redirect, render_template, request, session
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
-from sqlalchemy import URL, func
+from sqlalchemy import URL, case, func, or_
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -35,6 +39,7 @@ BUILT_PAGES = {
     ("staff", "dashboard"): "staff/dashboard.html",
     ("hod", "dashboard"): "hod/dashboard.html",
     ("admin", "dashboard"): "admin/dashboard.html",
+    ("admin", "guardian-notifications"): "admin/guardian-notifications.html",
 }
 for role in ROLES:
     BUILT_PAGES[(role, "security")] = "account-security.html"
@@ -44,7 +49,7 @@ ROLE_PAGES = {
     "mentor": {"dashboard", "students", "attendance", "instructions", "broadcast", "tasks", "notifications", "reports", "security"},
     "staff": {"dashboard", "attendance", "tasks", "notifications", "security"},
     "hod": {"dashboard", "students", "staff", "attendance", "tasks", "analytics", "reports", "security"},
-    "admin": {"dashboard", "users", "students", "mentors", "staff", "devices", "settings", "audit", "security"},
+    "admin": {"dashboard", "users", "students", "mentors", "staff", "devices", "settings", "audit", "guardian-notifications", "security"},
 }
 
 app = Flask(__name__, template_folder="frontend/templates", static_folder="frontend/static")
@@ -92,6 +97,16 @@ migrate.init_app(app, db)
 
 # Register model metadata for Flask-Migrate without changing the existing mock APIs.
 import models  # noqa: F401, E402
+from guardian_notifications import (
+    cancel_attendance_session,
+    finalize_attendance_session,
+    normalize_guardian_phone,
+    process_pending_notifications,
+    retry_notification,
+    update_webhook_statuses,
+    verify_webhook_signature,
+)
+from whatsapp_service import WhatsAppConfigurationError, load_whatsapp_config
 
 
 SESSION_MAX_AGE = timedelta(minutes=30)
@@ -279,12 +294,19 @@ def _access_token_serializer():
     return URLSafeTimedSerializer(secret, salt="mentor-mentee-access-v1")
 
 
-def _email_otp_hash(user_id, code):
+def _enrollment_otp_hash(enrollment_number, code):
     secret = app.config.get("SECRET_KEY")
     if not secret:
         raise RuntimeError("Set SESSION_SECRET in the local .env before registering.")
-    message = f"student-email-otp:{user_id}:{code}".encode("utf-8")
+    message = f"student-enrollment-otp:{enrollment_number}:{code}".encode("utf-8")
     return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def _registration_setup_serializer():
+    secret = app.config.get("SECRET_KEY")
+    if not secret:
+        raise RuntimeError("Set SESSION_SECRET in the local .env before registering.")
+    return URLSafeTimedSerializer(secret, salt="student-enrollment-password-v1")
 
 
 def _send_verification_email(user, code):
@@ -384,6 +406,45 @@ def _required_text(payload, key, label, maximum):
     return value.strip()
 
 
+def _optional_text(payload, key, label, maximum):
+    value = payload.get(key)
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str) or len(value.strip()) > maximum:
+        raise ValueError(f"{label} must be at most {maximum} characters.")
+    return value.strip() or None
+
+
+def _guardian_details(payload):
+    guardian_name = _optional_text(payload, "guardian_name", "Guardian name", 160)
+    country_code = _optional_text(payload, "guardian_country_code", "Country code", 4)
+    supplied_number = _optional_text(
+        payload, "guardian_whatsapp_number", "Guardian WhatsApp number", 32
+    )
+    consent = payload.get("guardian_whatsapp_consent", False)
+    enabled = payload.get("guardian_notifications_enabled", False)
+    if not isinstance(consent, bool) or not isinstance(enabled, bool):
+        raise ValueError("Guardian consent and notification settings must be true or false.")
+    if supplied_number:
+        if not country_code:
+            raise ValueError("Select a country code for the guardian WhatsApp number.")
+        number, country_code = normalize_guardian_phone(country_code, supplied_number)
+    else:
+        number = None
+        country_code = None
+    if enabled and (not number or not consent):
+        raise ValueError(
+            "Guardian notifications require a valid number and recorded WhatsApp consent."
+        )
+    return {
+        "guardian_name": guardian_name,
+        "guardian_country_code": country_code,
+        "guardian_whatsapp_number": number,
+        "guardian_whatsapp_consent": consent,
+        "guardian_notifications_enabled": enabled,
+    }
+
+
 def _required_id(payload, key, label):
     value = payload.get(key)
     if isinstance(value, bool):
@@ -416,9 +477,14 @@ def authenticate_request():
         "/api/auth/register",
         "/api/auth/resend-verification",
         "/api/auth/verify-email",
+        "/api/auth/complete-registration",
     }:
         return None
+    if request.path.startswith("/api/auth/enrollments/"):
+        return None
     if request.path in {"/register", "/verify-email"}:
+        return None
+    if request.path == "/webhooks/whatsapp":
         return None
     if request.path.startswith("/api/"):
         if g.authenticated_user is None:
@@ -452,14 +518,23 @@ def api_login():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return _fail("Invalid email or password", "INVALID_CREDENTIALS", 401)
-    email = str(payload.get("email", "")).strip().lower()
+    identifier = str(payload.get("identifier", payload.get("email", ""))).strip()
     password = payload.get("password")
-    if not email or not isinstance(password, str):
+    if not identifier or not isinstance(password, str):
         return _fail("Invalid email or password", "INVALID_CREDENTIALS", 401)
 
-    user = db.session.execute(
-        db.select(models.User).where(func.lower(models.User.email) == email)
-    ).scalar_one_or_none()
+    if "@" in identifier:
+        user = db.session.execute(
+            db.select(models.User).where(
+                func.lower(models.User.email) == identifier.lower()
+            )
+        ).scalar_one_or_none()
+    else:
+        user = db.session.execute(
+            db.select(models.User)
+            .join(models.Student, models.Student.user_id == models.User.id)
+            .where(models.Student.enrollment_number == identifier)
+        ).scalar_one_or_none()
     if user is not None:
         if not user.is_active or not check_password_hash(user.password_hash, password):
             return _fail("Invalid email or password", "INVALID_CREDENTIALS", 401)
@@ -499,11 +574,12 @@ def api_auth_register():
     if not isinstance(payload, dict):
         return _fail("A valid registration form is required.", "VALIDATION_ERROR", 400)
     try:
-        full_name = _required_text(payload, "full_name", "Full name", 160)
+        enrollment_number = _required_text(
+            payload, "enrollment_number", "Enrollment number", 32
+        ).upper()
         email = _required_text(payload, "email", "Email", 254).lower()
-        password = payload.get("password")
-        if not _password_is_valid(password):
-            raise ValueError("Password must be between 12 and 128 characters.")
+        if re.fullmatch(r"[A-Z0-9/-]{4,32}", enrollment_number) is None:
+            raise ValueError("Enter a valid enrollment number.")
         if (
             email.count("@") != 1
             or "." not in email.rsplit("@", 1)[1]
@@ -519,40 +595,58 @@ def api_auth_register():
             "AUTH_CONFIGURATION_ERROR",
             503,
         )
+    enrollment = db.session.execute(
+        db.select(models.StudentEnrollmentRegistry)
+        .where(
+            models.StudentEnrollmentRegistry.enrollment_number == enrollment_number,
+            models.StudentEnrollmentRegistry.is_active.is_(True),
+        )
+        .with_for_update()
+    ).scalar_one_or_none()
+    if enrollment is None:
+        return _fail("Enrollment number was not found in the student roster.", "ENROLLMENT_NOT_FOUND", 404)
+    if enrollment.student_id is not None:
+        return _fail("This enrollment number is already registered.", "ENROLLMENT_ALREADY_USED", 409)
     if db.session.execute(
         db.select(models.User.id).where(func.lower(models.User.email) == email)
     ).scalar_one_or_none() is not None:
         return _fail("An account already uses this email address.", "DUPLICATE_EMAIL", 409)
 
-    role = db.session.execute(
-        db.select(models.Role).where(models.Role.name == "student")
-    ).scalar_one_or_none()
-    if role is None:
-        return _fail(
-            "Role records are missing. Initialize the role catalogue first.",
-            "ROLE_CATALOG_MISSING",
-            409,
+    pending = db.session.get(models.PendingStudentRegistration, enrollment_number)
+    email_pending = db.session.execute(
+        db.select(models.PendingStudentRegistration).where(
+            func.lower(models.PendingStudentRegistration.email) == email
         )
+    ).scalar_one_or_none()
+    if email_pending is not None and email_pending.enrollment_number != enrollment_number:
+        return _fail("This email is already being used for another registration.", "DUPLICATE_EMAIL", 409)
 
-    user = models.User(
-        role=role,
-        email=email,
-        full_name=full_name,
-        password_hash=generate_password_hash(password),
-        is_active=False,
-    )
-    db.session.add(user)
-    try:
-        db.session.flush()
-        code = f"{secrets.randbelow(1_000_000):06d}"
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-        db.session.add(models.EmailVerificationCode(
-            user_id=user.id,
-            code_hash=_email_otp_hash(user.id, code),
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if pending is not None and now - pending.sent_at < EMAIL_OTP_RESEND_COOLDOWN:
+        return _fail("Wait a minute before requesting another code.", "OTP_RESEND_COOLDOWN", 429)
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    if pending is None:
+        pending = models.PendingStudentRegistration(
+            enrollment_number=enrollment_number,
+            email=email,
+            code_hash=_enrollment_otp_hash(enrollment_number, code),
             expires_at=now + EMAIL_OTP_LIFETIME,
+            attempt_count=0,
             sent_at=now,
-        ))
-        _send_verification_email(user, code)
+        )
+        db.session.add(pending)
+    else:
+        pending.email = email
+        pending.code_hash = _enrollment_otp_hash(enrollment_number, code)
+        pending.expires_at = now + EMAIL_OTP_LIFETIME
+        pending.attempt_count = 0
+        pending.sent_at = now
+        pending.verified_at = None
+    try:
+        _send_verification_email(
+            SimpleNamespace(email=email, full_name=enrollment.full_name), code
+        )
         db.session.commit()
     except (smtplib.SMTPException, OSError, RuntimeError) as error:
         db.session.rollback()
@@ -564,14 +658,29 @@ def api_auth_register():
         )
     except IntegrityError:
         db.session.rollback()
-        return _fail("An account already uses this email address.", "DUPLICATE_EMAIL", 409)
+        return _fail("This email or enrollment number is already being registered.", "DUPLICATE_REGISTRATION", 409)
 
     response = _ok(
-        {"email": user.email},
-        "Registration received. Enter the six-digit code sent to your email.",
+        {
+            "email": email,
+            "enrollment_number": enrollment_number,
+            "full_name": enrollment.full_name,
+        },
+        "Verification code sent. Verify your email before setting a password.",
     )
     response.status_code = 201
     return response
+
+
+@app.get("/api/auth/enrollments/<string:enrollment_number>")
+def api_auth_enrollment_lookup(enrollment_number):
+    normalized = enrollment_number.strip().upper()
+    enrollment = db.session.get(models.StudentEnrollmentRegistry, normalized)
+    if enrollment is None or not enrollment.is_active or enrollment.student_id is not None:
+        return _fail("Enrollment number was not found in the available student roster.", "ENROLLMENT_NOT_FOUND", 404)
+    return _ok(
+        {"enrollment_number": enrollment.enrollment_number, "full_name": enrollment.full_name}
+    )
 
 
 @app.post("/api/auth/verify-email")
@@ -595,34 +704,144 @@ def api_auth_verify_email():
             503,
         )
     email = email.strip().lower()
-    user = db.session.execute(
-        db.select(models.User)
-        .join(models.Role)
-        .where(func.lower(models.User.email) == email, models.Role.name == "student")
+    pending = db.session.execute(
+        db.select(models.PendingStudentRegistration)
+        .where(func.lower(models.PendingStudentRegistration.email) == email)
+        .with_for_update()
     ).scalar_one_or_none()
-    verification = (
-        db.session.get(models.EmailVerificationCode, user.id)
-        if user is not None and not user.is_active
-        else None
-    )
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    if verification is None or verification.expires_at <= now:
-        return _fail("The code is invalid or expired. Request a new code.", "INVALID_OTP", 400)
-    if verification.attempt_count >= EMAIL_OTP_MAX_ATTEMPTS:
+    if pending is None or pending.expires_at <= now:
+        return _fail("The code is invalid or expired. Start registration again.", "INVALID_OTP", 400)
+    if pending.verified_at is not None:
+        return _fail(
+            "Email is already verified. Finish password setup or request a new code.",
+            "OTP_ALREADY_VERIFIED",
+            409,
+        )
+    if pending.attempt_count >= EMAIL_OTP_MAX_ATTEMPTS:
         return _fail("Too many incorrect codes. Request a new code.", "OTP_ATTEMPTS_EXCEEDED", 429)
 
-    expected_hash = _email_otp_hash(user.id, code)
-    if not hmac.compare_digest(verification.code_hash, expected_hash):
-        verification.attempt_count += 1
+    expected_hash = _enrollment_otp_hash(pending.enrollment_number, code)
+    if not hmac.compare_digest(pending.code_hash, expected_hash):
+        pending.attempt_count += 1
         db.session.commit()
-        if verification.attempt_count >= EMAIL_OTP_MAX_ATTEMPTS:
+        if pending.attempt_count >= EMAIL_OTP_MAX_ATTEMPTS:
             return _fail("Too many incorrect codes. Request a new code.", "OTP_ATTEMPTS_EXCEEDED", 429)
         return _fail("The verification code is incorrect.", "INVALID_OTP", 400)
 
-    user.is_active = True
-    db.session.delete(verification)
-    db.session.commit()
-    return _ok({"email": user.email}, "Email verified. You can now sign in.")
+    pending.verified_at = now
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return _fail("This email is already registered.", "DUPLICATE_EMAIL", 409)
+    setup_token = _registration_setup_serializer().dumps(
+        {"enrollment_number": pending.enrollment_number, "email": pending.email}
+    )
+    return _ok(
+        {"email": pending.email, "setup_token": setup_token},
+        "Email verified. Set your password to finish registration.",
+    )
+
+
+@app.post("/api/auth/complete-registration")
+@csrf_protected
+def api_auth_complete_registration():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _fail("A valid password form is required.", "VALIDATION_ERROR", 400)
+    setup_token = payload.get("setup_token")
+    password = payload.get("password")
+    if not isinstance(setup_token, str) or len(setup_token) > 2048:
+        return _fail("Verify your email before setting a password.", "INVALID_SETUP_TOKEN", 400)
+    if not _password_is_valid(password):
+        return _fail("Password must be between 12 and 128 characters.", "VALIDATION_ERROR", 400)
+    try:
+        claims = _registration_setup_serializer().loads(setup_token, max_age=600)
+    except (BadSignature, SignatureExpired):
+        return _fail("The password setup link is invalid or expired. Verify your email again.", "INVALID_SETUP_TOKEN", 400)
+    enrollment_number = claims.get("enrollment_number")
+    email = claims.get("email")
+    if not isinstance(enrollment_number, str) or not isinstance(email, str):
+        return _fail("The password setup link is invalid.", "INVALID_SETUP_TOKEN", 400)
+
+    pending = db.session.execute(
+        db.select(models.PendingStudentRegistration)
+        .where(
+            models.PendingStudentRegistration.enrollment_number == enrollment_number,
+            func.lower(models.PendingStudentRegistration.email) == email.lower(),
+        )
+        .with_for_update()
+    ).scalar_one_or_none()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if (
+        pending is None
+        or pending.verified_at is None
+        or now - pending.verified_at > timedelta(minutes=10)
+    ):
+        return _fail("The password setup link is invalid or expired. Verify your email again.", "INVALID_SETUP_TOKEN", 400)
+
+    enrollment = db.session.execute(
+        db.select(models.StudentEnrollmentRegistry)
+        .where(
+            models.StudentEnrollmentRegistry.enrollment_number == enrollment_number,
+            models.StudentEnrollmentRegistry.is_active.is_(True),
+        )
+        .with_for_update()
+    ).scalar_one_or_none()
+    if enrollment is None or enrollment.student_id is not None:
+        return _fail("This enrollment number is no longer available.", "ENROLLMENT_ALREADY_USED", 409)
+    email_exists = db.session.execute(
+        db.select(models.User.id).where(func.lower(models.User.email) == email.lower())
+    ).scalar_one_or_none()
+    if email_exists is not None:
+        return _fail("An account already uses this email address.", "DUPLICATE_EMAIL", 409)
+    role = db.session.execute(
+        db.select(models.Role).where(models.Role.name == "student")
+    ).scalar_one_or_none()
+    if role is None:
+        return _fail("Student role is not configured.", "ROLE_CATALOG_MISSING", 409)
+
+    user = models.User(
+        role=role,
+        department_id=enrollment.department_id,
+        email=email.lower(),
+        full_name=enrollment.full_name,
+        password_hash=generate_password_hash(password),
+        is_active=True,
+    )
+    student = models.Student(
+        user=user,
+        department_id=enrollment.department_id,
+        semester_id=None,
+        roll_number=enrollment_number,
+        enrollment_number=enrollment_number,
+        division="",
+        enrolled_on=date.today(),
+    )
+    db.session.add(student)
+    try:
+        db.session.flush()
+        enrollment.student_id = student.id
+        db.session.delete(pending)
+        db.session.add(models.AuditLog(
+            action="student.registration_completed",
+            entity_type="student",
+            entity_id=str(student.id),
+            details={"enrollment_number": enrollment_number},
+        ))
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return _fail(
+            "This email or enrollment number was registered by another request.",
+            "DUPLICATE_REGISTRATION",
+            409,
+        )
+    return _ok(
+        {"enrollment_number": enrollment_number, "email": user.email},
+        "Registration complete. Sign in with your enrollment number and password.",
+    )
 
 
 @app.post("/api/auth/resend-verification")
@@ -639,40 +858,32 @@ def api_auth_resend_verification():
             503,
         )
     email = email.strip().lower()
-    user = db.session.execute(
-        db.select(models.User)
-        .join(models.Role)
-        .where(func.lower(models.User.email) == email, models.Role.name == "student")
-    ).scalar_one_or_none()
     try:
-        if user is not None and not user.is_active:
+        pending = db.session.execute(
+            db.select(models.PendingStudentRegistration)
+            .where(func.lower(models.PendingStudentRegistration.email) == email)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if pending is not None:
             now = datetime.now(timezone.utc).replace(tzinfo=None)
-            verification = db.session.get(models.EmailVerificationCode, user.id)
-            if (
-                verification is not None
-                and now - verification.sent_at < EMAIL_OTP_RESEND_COOLDOWN
-            ):
+            if now - pending.sent_at < EMAIL_OTP_RESEND_COOLDOWN:
                 return _fail(
                     "Wait a minute before requesting another code.",
                     "OTP_RESEND_COOLDOWN",
                     429,
                 )
             code = f"{secrets.randbelow(1_000_000):06d}"
-            if verification is None:
-                verification = models.EmailVerificationCode(
-                    user_id=user.id,
-                    code_hash=_email_otp_hash(user.id, code),
-                    expires_at=now + EMAIL_OTP_LIFETIME,
-                    attempt_count=0,
-                    sent_at=now,
-                )
-                db.session.add(verification)
-            else:
-                verification.code_hash = _email_otp_hash(user.id, code)
-                verification.expires_at = now + EMAIL_OTP_LIFETIME
-                verification.attempt_count = 0
-                verification.sent_at = now
-            _send_verification_email(user, code)
+            pending.code_hash = _enrollment_otp_hash(pending.enrollment_number, code)
+            pending.expires_at = now + EMAIL_OTP_LIFETIME
+            pending.attempt_count = 0
+            pending.sent_at = now
+            pending.verified_at = None
+            enrollment = db.session.get(
+                models.StudentEnrollmentRegistry, pending.enrollment_number
+            )
+            _send_verification_email(
+                SimpleNamespace(email=email, full_name=enrollment.full_name), code
+            )
             db.session.commit()
     except (smtplib.SMTPException, OSError, RuntimeError) as error:
         db.session.rollback()
@@ -796,27 +1007,58 @@ def api_admin_users():
 
     semester = None
     profile = None
+    enrollment_record = None
     try:
         if role_name == "student":
-            roll_number = _required_text(payload, "roll_number", "Roll number", 32)
-            division = _required_text(payload, "division", "Division", 16)
-            semester_id = _required_id(payload, "semester_id", "Semester")
-            semester = db.session.get(models.Semester, semester_id)
-            if semester is None or semester.department_id != department_id:
-                raise ValueError("Select a semester from the chosen department.")
-            if not semester.is_active:
-                raise ValueError("Select an active semester.")
+            enrollment_number = _optional_text(
+                payload, "enrollment_number", "Enrollment number", 32
+            )
+            enrollment_record = None
+            if enrollment_number:
+                enrollment_record = db.session.execute(
+                    db.select(models.StudentEnrollmentRegistry)
+                    .where(
+                        models.StudentEnrollmentRegistry.enrollment_number
+                        == enrollment_number.upper(),
+                        models.StudentEnrollmentRegistry.is_active.is_(True),
+                    )
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if enrollment_record is None or enrollment_record.student_id is not None:
+                    raise ValueError("Select an unused enrollment number from the roster.")
+                if enrollment_record.department_id != department_id:
+                    raise ValueError("The enrollment number belongs to a different department.")
+                enrollment_number = enrollment_record.enrollment_number
+                full_name = enrollment_record.full_name
+            roll_number = (
+                _optional_text(payload, "roll_number", "Roll number", 32)
+                or enrollment_number
+            )
+            if not roll_number:
+                raise ValueError("Roll number or enrollment number is required.")
+            division = _optional_text(payload, "division", "Division", 16) or ""
+            semester_id_value = payload.get("semester_id")
+            if semester_id_value not in (None, ""):
+                semester_id = _required_id(payload, "semester_id", "Semester")
+                semester = db.session.get(models.Semester, semester_id)
+                if semester is None or semester.department_id != department_id:
+                    raise ValueError("Select a semester from the chosen department.")
+                if not semester.is_active:
+                    raise ValueError("Select an active semester.")
             if db.session.execute(
                 db.select(models.Student.id).where(models.Student.roll_number == roll_number)
             ).scalar_one_or_none() is not None:
                 return _fail("That roll number is already assigned.", "DUPLICATE_ROLL_NUMBER", 409)
+            guardian = _guardian_details(payload)
             profile = lambda user: models.Student(
                 user=user,
                 department=department,
                 semester=semester,
                 roll_number=roll_number,
+                enrollment_number=enrollment_number,
                 division=division,
                 enrolled_on=date.today(),
+                **guardian,
             )
         elif role_name == "mentor":
             employee_number = _required_text(payload, "employee_number", "Employee number", 32)
@@ -862,7 +1104,11 @@ def api_admin_users():
     try:
         db.session.flush()
         if profile is not None:
-            db.session.add(profile(user))
+            profile_record = profile(user)
+            db.session.add(profile_record)
+            db.session.flush()
+            if enrollment_record is not None:
+                enrollment_record.student_id = profile_record.id
         db.session.add(models.AuditLog(
             actor=g.authenticated_user,
             action="account.created",
@@ -892,6 +1138,553 @@ def api_admin_users():
     )
     response.status_code = 201
     return response
+
+
+@app.post("/api/admin/users/<int:user_id>/password")
+@csrf_protected
+@login_required
+@roles_required("admin")
+def api_admin_change_user_password(user_id):
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not _password_is_valid(payload.get("password")):
+        return _fail(
+            "Password must be between 12 and 128 characters.",
+            "VALIDATION_ERROR",
+            400,
+        )
+    user = db.session.get(models.User, user_id)
+    if user is None:
+        return _fail("User account was not found.", "NOT_FOUND", 404)
+    user.password_hash = generate_password_hash(payload["password"])
+    db.session.add(models.AuditLog(
+        actor=g.authenticated_user,
+        action="account.password_changed_by_admin",
+        entity_type="user",
+        entity_id=str(user.id),
+        details={"role": user.role.name},
+    ))
+    db.session.commit()
+    return _ok(
+        {"id": user.id, "role": user.role.name},
+        "Password updated. The user must sign in with the new password.",
+    )
+
+
+def _masked_guardian_number(number):
+    if not number:
+        return None
+    return ("*" * max(0, len(number) - 4)) + number[-4:]
+
+
+@app.get("/api/admin/guardian-contacts")
+@login_required
+@roles_required("admin")
+def api_admin_guardian_contacts():
+    query = request.args.get("q", "").strip()
+    try:
+        page = int(request.args.get("page", "1"))
+        per_page = int(request.args.get("per_page", "20"))
+    except ValueError:
+        return _fail("Pagination values must be positive integers.", "VALIDATION_ERROR", 400)
+    if page < 1 or not 1 <= per_page <= 100:
+        return _fail("Pagination values must be positive integers (per_page maximum: 100).", "VALIDATION_ERROR", 400)
+
+    statement = db.select(models.Student).join(models.User)
+    if query:
+        search = f"%{query}%"
+        statement = statement.where(
+            or_(
+                models.User.full_name.ilike(search),
+                models.Student.roll_number.ilike(search),
+            )
+        )
+    total = db.session.scalar(
+        db.select(func.count()).select_from(statement.subquery())
+    )
+    students = db.session.execute(
+        statement.order_by(models.User.full_name, models.Student.id)
+        .offset((page - 1) * per_page)
+        .limit(per_page)
+    ).scalars()
+    return _ok({
+        "items": [
+            {
+                "student_id": student.id,
+                "student_name": student.user.full_name,
+                "roll_number": student.roll_number,
+                "guardian_name": student.guardian_name,
+                "guardian_number": _masked_guardian_number(student.guardian_whatsapp_number),
+                "consent": student.guardian_whatsapp_consent,
+                "enabled": student.guardian_notifications_enabled,
+            }
+            for student in students
+        ],
+        "page": page,
+        "per_page": per_page,
+        "total": total or 0,
+    })
+
+
+@app.route("/api/admin/students/<int:student_id>/guardian", methods=["GET", "PUT"])
+@login_required
+@roles_required("admin")
+def api_admin_student_guardian(student_id):
+    student = db.session.get(models.Student, student_id)
+    if student is None:
+        return _fail("Student was not found.", "NOT_FOUND", 404)
+
+    if request.method == "GET":
+        return _ok({
+            "student_id": student.id,
+            "student_name": student.user.full_name,
+            "roll_number": student.roll_number,
+            "guardian_name": student.guardian_name or "",
+            "guardian_country_code": student.guardian_country_code or "",
+            "guardian_whatsapp_number": student.guardian_whatsapp_number or "",
+            "guardian_whatsapp_consent": student.guardian_whatsapp_consent,
+            "guardian_notifications_enabled": student.guardian_notifications_enabled,
+        })
+
+    if not _valid_csrf_request():
+        return _fail("Invalid or missing CSRF token.", "CSRF_INVALID", 403)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _fail("A valid guardian form is required.", "VALIDATION_ERROR", 400)
+    try:
+        guardian = _guardian_details(payload)
+    except ValueError as error:
+        return _fail(str(error), "VALIDATION_ERROR", 400)
+
+    for field, value in guardian.items():
+        setattr(student, field, value)
+    db.session.add(models.AuditLog(
+        actor=g.authenticated_user,
+        action="student.guardian_updated",
+        entity_type="student",
+        entity_id=str(student.id),
+        details={
+            "consent": student.guardian_whatsapp_consent,
+            "notifications_enabled": student.guardian_notifications_enabled,
+        },
+    ))
+    db.session.commit()
+    return _ok({
+        "student_id": student.id,
+        "guardian_name": student.guardian_name,
+        "guardian_country_code": student.guardian_country_code,
+        "guardian_whatsapp_number": student.guardian_whatsapp_number,
+        "guardian_whatsapp_consent": student.guardian_whatsapp_consent,
+        "guardian_notifications_enabled": student.guardian_notifications_enabled,
+    }, "Guardian details updated.")
+
+
+@app.get("/api/admin/guardian-notifications")
+@login_required
+@roles_required("admin")
+def api_admin_guardian_notifications():
+    query = request.args.get("q", "").strip()
+    status_filter = request.args.get("status", "").strip().lower()
+    allowed_statuses = {
+        "pending", "processing", "sent", "delivered", "read", "failed", "skipped", "mocked"
+    }
+    if status_filter and status_filter not in allowed_statuses:
+        return _fail("Select a valid notification status.", "VALIDATION_ERROR", 400)
+    try:
+        page = int(request.args.get("page", "1"))
+        per_page = int(request.args.get("per_page", "20"))
+    except ValueError:
+        return _fail("Pagination values must be positive integers.", "VALIDATION_ERROR", 400)
+    if page < 1 or not 1 <= per_page <= 100:
+        return _fail("Pagination values must be positive integers (per_page maximum: 100).", "VALIDATION_ERROR", 400)
+
+    start_date = request.args.get("date_from", "").strip()
+    end_date = request.args.get("date_to", "").strip()
+    try:
+        parsed_start = date.fromisoformat(start_date) if start_date else None
+        parsed_end = date.fromisoformat(end_date) if end_date else None
+    except ValueError:
+        return _fail("Dates must use YYYY-MM-DD format.", "VALIDATION_ERROR", 400)
+    if parsed_start and parsed_end and parsed_start > parsed_end:
+        return _fail("The start date must not be after the end date.", "VALIDATION_ERROR", 400)
+
+    statuses = db.session.execute(
+        db.select(models.WhatsAppNotificationLog.status, func.count(models.WhatsAppNotificationLog.id))
+        .group_by(models.WhatsAppNotificationLog.status)
+    ).all()
+    status_counts = dict(statuses)
+    totals = {
+        "total": sum(status_counts.values()),
+        "sent": status_counts.get("sent", 0),
+        "delivered": status_counts.get("delivered", 0) + status_counts.get("read", 0),
+        "failed": status_counts.get("failed", 0),
+        "pending": status_counts.get("pending", 0) + status_counts.get("processing", 0),
+    }
+    mode = os.getenv("WHATSAPP_MODE", "mock").strip().lower()
+    configuration_valid = mode == "mock"
+    configuration_error = None
+    if mode == "cloud":
+        try:
+            load_whatsapp_config()
+        except WhatsAppConfigurationError as error:
+            configuration_error = str(error)
+        else:
+            configuration_valid = True
+
+    statement = (
+        db.select(models.WhatsAppNotificationLog)
+        .join(models.Student, models.Student.id == models.WhatsAppNotificationLog.student_id)
+        .join(models.User, models.User.id == models.Student.user_id)
+        .join(
+            models.AttendanceRecord,
+            models.AttendanceRecord.id == models.WhatsAppNotificationLog.attendance_id,
+        )
+        .join(
+            models.ClassSession,
+            models.ClassSession.id == models.AttendanceRecord.class_session_id,
+        )
+    )
+    if query:
+        search = f"%{query}%"
+        statement = statement.where(
+            or_(models.User.full_name.ilike(search), models.Student.roll_number.ilike(search))
+        )
+    if status_filter:
+        statement = statement.where(models.WhatsAppNotificationLog.status == status_filter)
+    if parsed_start:
+        statement = statement.where(models.ClassSession.session_date >= parsed_start)
+    if parsed_end:
+        statement = statement.where(models.ClassSession.session_date <= parsed_end)
+    total_query = db.select(func.count()).select_from(statement.subquery())
+    total = db.session.scalar(total_query) or 0
+    logs = db.session.execute(
+        statement.order_by(
+            models.ClassSession.session_date.desc(),
+            models.WhatsAppNotificationLog.id.desc(),
+        )
+        .offset((page - 1) * per_page)
+        .limit(per_page)
+    ).scalars()
+    return _ok({
+        "stats": totals,
+        "mode": mode,
+        "configuration_valid": configuration_valid,
+        "configuration_error": configuration_error,
+        "webhook_url": os.getenv("WHATSAPP_WEBHOOK_URL", "").strip() or None,
+        "items": [
+            {
+                "id": log.id,
+                "student_name": log.student.user.full_name,
+                "roll_number": log.student.roll_number,
+                "guardian_number": _masked_guardian_number(log.guardian_number),
+                "attendance_date": log.attendance.class_session.session_date.isoformat(),
+                "status": log.status,
+                "timestamp": (
+                    log.sent_at or log.delivered_at or log.created_at
+                ).isoformat(),
+                "error_message": log.error_message,
+                "can_retry": log.status == "failed",
+            }
+            for log in logs
+        ],
+        "page": page,
+        "per_page": per_page,
+        "total": total,
+    })
+
+
+@app.post("/api/admin/guardian-notifications/<int:notification_id>/retry")
+@csrf_protected
+@login_required
+@roles_required("admin")
+def api_admin_retry_guardian_notification(notification_id):
+    try:
+        log = retry_notification(notification_id)
+    except LookupError as error:
+        return _fail(str(error), "NOT_FOUND", 404)
+    except ValueError as error:
+        return _fail(str(error), "INVALID_RETRY", 409)
+    db.session.commit()
+    return _ok({"id": log.id, "status": log.status}, "Notification queued for retry.")
+
+
+def _attendance_manager_can_access(user, class_session):
+    if user.role.name == "admin":
+        return True
+    return (
+        user.role.name in {"staff", "hod"}
+        and user.department_id == class_session.subject.department_id
+    )
+
+
+@app.post("/api/attendance/sessions/<int:session_id>/finalize")
+@csrf_protected
+@login_required
+@roles_required("admin", "hod", "staff")
+def api_finalize_attendance_session(session_id):
+    class_session = db.session.get(models.ClassSession, session_id)
+    if class_session is None:
+        return _fail("Attendance session was not found.", "NOT_FOUND", 404)
+    if not _attendance_manager_can_access(g.authenticated_user, class_session):
+        return _fail("You are not authorized for this department.", "FORBIDDEN", 403)
+    try:
+        status, created = finalize_attendance_session(
+            session_id, g.authenticated_user.id
+        )
+        db.session.commit()
+    except LookupError as error:
+        db.session.rollback()
+        return _fail(str(error), "NOT_FOUND", 404)
+    except ValueError as error:
+        db.session.rollback()
+        return _fail(str(error), "INVALID_SESSION_STATE", 409)
+    return _ok(
+        {"session_id": session_id, "status": status, "notifications_created": created},
+        "Attendance finalized; eligible notifications are queued for background processing.",
+    )
+
+
+@app.post("/api/attendance/sessions/<int:session_id>/cancel")
+@csrf_protected
+@login_required
+@roles_required("admin", "hod", "staff")
+def api_cancel_attendance_session(session_id):
+    class_session = db.session.get(models.ClassSession, session_id)
+    if class_session is None:
+        return _fail("Attendance session was not found.", "NOT_FOUND", 404)
+    if not _attendance_manager_can_access(g.authenticated_user, class_session):
+        return _fail("You are not authorized for this department.", "FORBIDDEN", 403)
+    try:
+        changed = cancel_attendance_session(session_id, g.authenticated_user.id)
+        db.session.commit()
+    except LookupError as error:
+        db.session.rollback()
+        return _fail(str(error), "NOT_FOUND", 404)
+    return _ok(
+        {"session_id": session_id, "status": "cancelled", "changed": changed},
+        "Attendance session cancelled. Queued notifications will not be sent.",
+    )
+
+
+@app.route("/webhooks/whatsapp", methods=["GET", "POST"])
+def whatsapp_webhook():
+    try:
+        config = load_whatsapp_config()
+    except WhatsAppConfigurationError as error:
+        app.logger.warning("WhatsApp webhook configuration is invalid: %s", error)
+        return _fail("WhatsApp webhook is not configured.", "WEBHOOK_NOT_CONFIGURED", 503)
+    if config.mode != "cloud" or not config.app_secret or not config.webhook_verify_token:
+        return _fail("WhatsApp webhook is not configured.", "WEBHOOK_NOT_CONFIGURED", 503)
+
+    if request.method == "GET":
+        mode = request.args.get("hub.mode", "")
+        supplied_token = request.args.get("hub.verify_token", "")
+        challenge = request.args.get("hub.challenge", "")
+        if (
+            mode != "subscribe"
+            or not hmac.compare_digest(supplied_token, config.webhook_verify_token)
+            or not challenge
+            or len(challenge) > 512
+        ):
+            return _fail("Webhook verification failed.", "WEBHOOK_VERIFICATION_FAILED", 403)
+        return app.response_class(challenge, status=200, mimetype="text/plain")
+
+    raw_body = request.get_data(cache=True)
+    if not verify_webhook_signature(
+        raw_body, request.headers.get("X-Hub-Signature-256"), config.app_secret
+    ):
+        return _fail("Webhook signature is invalid.", "INVALID_WEBHOOK_SIGNATURE", 401)
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return _fail("Webhook payload must be valid JSON.", "INVALID_WEBHOOK_PAYLOAD", 400)
+    if not isinstance(payload, dict):
+        return _fail("Webhook payload must be a JSON object.", "INVALID_WEBHOOK_PAYLOAD", 400)
+    processed = update_webhook_statuses(payload)
+    db.session.commit()
+    return _ok({"processed": processed})
+
+
+@app.cli.command("process-whatsapp-notifications")
+@click.option("--loop", is_flag=True, help="Keep polling for pending notifications.")
+@click.option("--poll-seconds", type=click.IntRange(min=1, max=300), default=5)
+@click.option("--batch-size", type=click.IntRange(min=1, max=100), default=25)
+def process_whatsapp_notifications_command(loop, poll_seconds, batch_size):
+    """Send queued guardian alerts; mock mode never contacts Meta."""
+    while True:
+        processed = process_pending_notifications(batch_size=batch_size)
+        click.echo(f"Processed {processed} guardian notification(s).")
+        if not loop:
+            break
+        if processed == 0:
+            time.sleep(poll_seconds)
+
+
+def _create_initial_admin(email, full_name, password):
+    email = email.strip().lower()
+    full_name = full_name.strip()
+    if (
+        not full_name
+        or len(full_name) > 160
+        or len(email) > 254
+        or email.count("@") != 1
+        or "." not in email.rsplit("@", 1)[1]
+        or any(character.isspace() for character in email)
+    ):
+        raise ValueError("Enter a valid Admin name and email address.")
+    if not _password_is_valid(password):
+        raise ValueError("Password must be between 12 and 128 characters.")
+    if db.session.execute(db.select(models.User.id).limit(1)).first() is not None:
+        raise ValueError("Initial Admin setup is allowed only before any user exists.")
+    if db.session.execute(
+        db.select(models.User.id).where(func.lower(models.User.email) == email)
+    ).scalar_one_or_none() is not None:
+        raise ValueError("An account already uses this email address.")
+    descriptions = {
+        "student": "Enrolled student",
+        "mentor": "Assigned student mentor",
+        "staff": "Academic or administrative staff",
+        "hod": "Department head",
+        "admin": "System administrator",
+    }
+    roles = {
+        role.name: role
+        for role in db.session.execute(db.select(models.Role)).scalars()
+    }
+    for name, description in descriptions.items():
+        if name not in roles:
+            roles[name] = models.Role(name=name, description=description)
+            db.session.add(roles[name])
+
+    department = db.session.execute(
+        db.select(models.Department).where(models.Department.code == "CO")
+    ).scalar_one_or_none()
+    if department is None:
+        department = models.Department(code="CO", name="Computer Engineering")
+        db.session.add(department)
+    elif department.name != "Computer Engineering":
+        raise ValueError(
+            "Department code CO already exists with a different name."
+        )
+
+    user = models.User(
+        role=roles["admin"],
+        email=email,
+        full_name=full_name,
+        password_hash=generate_password_hash(password),
+    )
+    db.session.add(user)
+    db.session.commit()
+    return user
+
+
+@app.cli.command("create-initial-admin")
+@click.option("--email", prompt=True, help="Email used for Admin sign-in.")
+@click.option("--full-name", prompt=True, help="Administrator's full name.")
+@click.option(
+    "--password",
+    prompt=True,
+    hide_input=True,
+    confirmation_prompt=True,
+    help="Initial password (12-128 characters).",
+)
+def create_initial_admin_command(email, full_name, password):
+    """Bootstrap app roles, the CO department, and the first Admin account."""
+    try:
+        user = _create_initial_admin(email, full_name, password)
+    except ValueError as error:
+        db.session.rollback()
+        raise click.ClickException(str(error)) from error
+    except IntegrityError as error:
+        db.session.rollback()
+        raise click.ClickException(
+            "Initial Admin setup conflicted with existing database records."
+        ) from error
+    click.echo(f"Initial Admin account created for {user.email}.")
+
+
+def _import_student_roster(roster_file):
+    try:
+        with open(roster_file, encoding="utf-8-sig", newline="") as source:
+            reader = csv.DictReader(source)
+            required_columns = {"enrollment_number", "full_name", "department_code"}
+            if not required_columns.issubset(reader.fieldnames or set()):
+                raise click.ClickException(
+                    "Roster CSV needs enrollment_number, full_name, and department_code columns."
+                )
+            rows = []
+            seen = set()
+            for line_number, row in enumerate(reader, start=2):
+                enrollment_number = (row.get("enrollment_number") or "").strip().upper()
+                full_name = (row.get("full_name") or "").strip()
+                department_code = (row.get("department_code") or "").strip().upper()
+                if (
+                    re.fullmatch(r"[A-Z0-9/-]{4,32}", enrollment_number) is None
+                    or not full_name
+                    or len(full_name) > 160
+                    or not department_code
+                ):
+                    raise click.ClickException(f"Invalid roster data on line {line_number}.")
+                if enrollment_number in seen:
+                    raise click.ClickException(
+                        f"Duplicate enrollment number on line {line_number}."
+                    )
+                seen.add(enrollment_number)
+                rows.append((enrollment_number, full_name, department_code))
+    except OSError as error:
+        raise click.ClickException(f"Could not read roster CSV ({type(error).__name__}).") from error
+
+    try:
+        for enrollment_number, full_name, department_code in rows:
+            department = db.session.execute(
+                db.select(models.Department).where(
+                    func.upper(models.Department.code) == department_code,
+                    models.Department.is_active.is_(True),
+                )
+            ).scalar_one_or_none()
+            if department is None:
+                raise click.ClickException(
+                    f"Active department code {department_code!r} was not found."
+                )
+            existing = db.session.get(
+                models.StudentEnrollmentRegistry, enrollment_number
+            )
+            if existing is not None:
+                if (
+                    existing.full_name != full_name
+                    or existing.department_id != department.id
+                ):
+                    raise click.ClickException(
+                        f"Roster entry {enrollment_number} conflicts with an existing record."
+                    )
+                continue
+            db.session.add(models.StudentEnrollmentRegistry(
+                enrollment_number=enrollment_number,
+                full_name=full_name,
+                department_id=department.id,
+            ))
+        db.session.commit()
+    except IntegrityError as error:
+        db.session.rollback()
+        raise click.ClickException(
+            "Roster conflicts with an existing enrollment or student."
+        ) from error
+    except click.ClickException:
+        db.session.rollback()
+        raise
+    click.echo(f"Imported or verified {len(rows)} roster entries.")
+
+
+@app.cli.command("import-student-roster")
+@click.option(
+    "--file",
+    "roster_file",
+    type=click.Path(exists=True, dir_okay=False, path_type=str),
+    default="student_enrollment_roster.csv",
+    show_default=True,
+)
+def import_student_roster_command(roster_file):
+    """Import enrollment-number/name pairs for student self-registration."""
+    _import_student_roster(roster_file)
 
 
 @app.post("/api/auth/change-password")
@@ -956,6 +1749,44 @@ def set_user_password(email):
 @login_required
 @roles_required("student")
 def api_attendance_summary():
+    student = g.authenticated_user.student_profile
+    if student is not None and student.enrollment_number:
+        rows = db.session.execute(
+            db.select(
+                models.Subject.name,
+                func.count(models.AttendanceRecord.id).label("total"),
+                func.sum(
+                    case((models.AttendanceRecord.status == "present", 1), else_=0)
+                ).label("present"),
+                func.sum(
+                    case((models.AttendanceRecord.status == "absent", 1), else_=0)
+                ).label("absent"),
+            )
+            .join(models.ClassSession, models.ClassSession.subject_id == models.Subject.id)
+            .join(
+                models.AttendanceRecord,
+                models.AttendanceRecord.class_session_id == models.ClassSession.id,
+            )
+            .where(models.AttendanceRecord.student_id == student.id)
+            .group_by(models.Subject.id, models.Subject.name)
+            .order_by(models.Subject.name)
+        ).all()
+        total = sum(row.total for row in rows)
+        present = sum(row.present or 0 for row in rows)
+        absent = sum(row.absent or 0 for row in rows)
+        return _ok({
+            "overall": round((present / total) * 100) if total else 0,
+            "present": present,
+            "absent": absent,
+            "threshold": LOW_ATTENDANCE_THRESHOLD,
+            "subjects": [
+                {
+                    "subject": row.name,
+                    "percentage": round((row.present / row.total) * 100) if row.total else 0,
+                }
+                for row in rows
+            ],
+        })
     subjects = [("DBMS", 88), ("AI", 79), ("CN", 91), ("SE", 76)]
     return _ok({
         "overall": 82, "present": 82, "absent": 18, "threshold": LOW_ATTENDANCE_THRESHOLD,
@@ -967,6 +1798,31 @@ def api_attendance_summary():
 @login_required
 @roles_required("student")
 def api_attendance_history():
+    student = g.authenticated_user.student_profile
+    if student is not None and student.enrollment_number:
+        records = db.session.execute(
+            db.select(models.AttendanceRecord, models.ClassSession, models.Subject)
+            .join(
+                models.ClassSession,
+                models.ClassSession.id == models.AttendanceRecord.class_session_id,
+            )
+            .join(models.Subject, models.Subject.id == models.ClassSession.subject_id)
+            .where(models.AttendanceRecord.student_id == student.id)
+            .order_by(
+                models.ClassSession.session_date.desc(),
+                models.ClassSession.starts_at.desc(),
+            )
+        ).all()
+        items = [
+            {
+                "date": class_session.session_date.isoformat(),
+                "subject": subject.name,
+                "session": class_session.title or "Class session",
+                "status": attendance.status,
+            }
+            for attendance, class_session, subject in records
+        ]
+        return _ok({"items": items, "total": len(items)})
     today = date.today()
     items = []
     subjects = ("DBMS", "AI", "CN", "SE")

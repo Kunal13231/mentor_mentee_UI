@@ -24,25 +24,24 @@
       </div>
       <form id="register-form" novalidate>
         <h1 class="auth-title">Student registration</h1>
-        <p class="text-muted mb-3">Create your account. We’ll email you a six-digit verification code.</p>
+        <p class="text-muted mb-3">Use the enrollment number on your student record. Verify your email before setting a password.</p>
         <div id="register-message" class="alert d-none" role="status" aria-live="polite"></div>
         <div class="mb-3">
-          <label for="full-name" class="form-label">Name</label>
-          <input id="full-name" name="full_name" class="form-control" type="text" maxlength="160" autocomplete="name" required>
-          <div class="invalid-feedback">Enter your name.</div>
+          <label for="enrollment-number" class="form-label">Enrollment number</label>
+          <input id="enrollment-number" name="enrollment_number" class="form-control" type="text" maxlength="32" autocomplete="username" required>
+          <div class="invalid-feedback">Enter the enrollment number issued by your college.</div>
+          <div class="form-text" id="enrollment-hint">Your registered student name will appear here.</div>
+        </div>
+        <div class="mb-3">
+          <label for="full-name" class="form-label">Registered student name</label>
+          <input id="full-name" name="full_name" class="form-control" type="text" maxlength="160" autocomplete="name" readonly>
         </div>
         <div class="mb-3">
           <label for="register-email" class="form-label">Email</label>
           <input id="register-email" name="email" class="form-control" type="email" maxlength="254" autocomplete="email" required>
           <div class="invalid-feedback">Enter a valid email address.</div>
         </div>
-        <div class="mb-3">
-          <label for="register-password" class="form-label">Password</label>
-          <input id="register-password" name="password" class="form-control" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
-          <div class="form-text">Use 12–128 characters.</div>
-          <div class="invalid-feedback">Password must be at least 12 characters.</div>
-        </div>
-        <button id="register-submit" type="submit" class="btn btn-primary w-100">Create account</button>
+        <button id="register-submit" type="submit" class="btn btn-primary w-100">Send verification code</button>
         <p class="text-center mt-3 mb-0">Already registered? <a href="/login">Sign in</a></p>
       </form>
     </section>

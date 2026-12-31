@@ -152,7 +152,7 @@ pip install -r requirements.txt
 
 ### 6. Configure a dedicated MySQL development database
 
-Use MySQL 8.4 LTS and create a **new, dedicated development schema** with `utf8mb4`; do not point this setup at a production or existing database. In Workbench, first check that `mentor_mentee_dev` does not already exist, then create it with:
+Use MySQL 8.4 LTS and create a **dedicated schema** with `utf8mb4`; do not point this setup at an unrelated production database. Do not drop an existing schema unless you have verified a backup and intend to permanently remove its data. In Workbench, create a new schema named `mentor_mentee_dev` with:
 
 ```sql
 CREATE DATABASE mentor_mentee_dev
@@ -183,19 +183,61 @@ Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM
 in `.env` to enable student registration email. Port `587` uses STARTTLS; port
 `465` uses SSL. Use an SMTP app password where your mail provider requires one.
 Students can create an account from the **Create an account** link on the login
-page; they must enter the emailed six-digit code within 10 minutes before they
-can sign in. Codes expire after 10 minutes, allow five attempts, and can be
-resent once per minute from the verification page.
-After updating an existing installation, run `python -m flask --app app db upgrade`
-to create the OTP storage table before starting the app.
+page by entering an enrollment number from the imported roster and their email.
+The registered name is populated from the roster. After email OTP verification
+(10-minute expiry, five attempts, 60-second resend cooldown), students set their
+password and sign in with enrollment number plus password. Use
+`python -m flask --app app import-student-roster` to import
+`student_enrollment_roster.csv`; referenced department codes must already exist.
+Initial student accounts have no attendance records (0% attendance) and are not
+assigned a semester until the academic term is known.
 
-### 7. Apply migrations and demo data
+For a fresh roster-based database (without demo users), first run the migrations,
+then bootstrap the initial Admin and import the roster:
+
+```powershell
+python -m flask --app app db upgrade
+python -m flask --app app create-initial-admin
+python -m flask --app app import-student-roster
+```
+
+The initial-admin command prompts locally for the Admin email, name, and password;
+it creates the role catalogue and Computer Engineering department as needed and
+refuses to run if any user already exists. The roster import validates all rows
+before committing and does not create student accounts or attendance records.
+
+Admin → Users can create Staff, Mentor, HOD, and Admin accounts with the login
+email and initial password to distribute to each user. The Admin can also set
+any account's password later; changes are hashed and invalidate old credentials.
+These roles cannot self-register through the student roster flow.
+
+After updating an existing installation, run
+`python -m flask --app app db upgrade` to add the enrollment registry and
+password-setup tables before starting the app.
+
+### Guardian WhatsApp notifications
+
+Guardian WhatsApp delivery is added as a separate, mock-first module. Keep
+`WHATSAPP_MODE=mock` until the Meta app, approved Utility template, credentials,
+and HTTPS webhook are configured. Apply the additive migration with
+`python -m flask --app app db upgrade`, then run
+`python -m flask --app app process-whatsapp-notifications --loop` as a separate
+worker. See [GUARDIAN_NOTIFICATION_SETUP.md](./GUARDIAN_NOTIFICATION_SETUP.md)
+and [WHATSAPP_API_CONFIGURATION.md](./WHATSAPP_API_CONFIGURATION.md) for safe
+setup and production activation steps. The current attendance pages remain
+preview-backed; a database-backed attendance writer must call the documented
+finalization API only after its attendance transaction is complete.
+
+### 7. Apply migrations and optional demo data
 
 ```powershell
 python -m flask --app app db upgrade
 ```
 
-Optionally run [seed.sql](./seed.sql) once against the newly migrated development schema in MySQL Workbench. It contains hashed password values only. Database accounts authenticate against the configured database; the existing demo credentials remain available as a fallback for the mock API preview when no matching database account exists.
+For a roster-based database, use the bootstrap commands above and do not run the
+demo seed. For a separate development demo schema only, optionally run
+[seed.sql](./seed.sql) once in MySQL Workbench. It contains demo users and sample
+records; do not mix those records into the roster-based database.
 
 To use Admin account management, sign in with a database-backed Admin account. If its password is not known (for example, a seeded demo account), set it through the hidden terminal prompt:
 

@@ -1,5 +1,4 @@
 from datetime import date, datetime
-
 from sqlalchemy import CheckConstraint, ForeignKey, Index, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import Date, DateTime, Integer, JSON, Numeric, Text, Time
@@ -169,13 +168,23 @@ class Student(TimestampMixin, db.Model):
     department_id: Mapped[int] = mapped_column(
         ForeignKey("departments.id", ondelete="RESTRICT"), nullable=False
     )
-    semester_id: Mapped[int] = mapped_column(
-        ForeignKey("semesters.id", ondelete="RESTRICT"), nullable=False
+    semester_id: Mapped[int | None] = mapped_column(
+        ForeignKey("semesters.id", ondelete="RESTRICT")
     )
     roll_number: Mapped[str] = mapped_column(String(32), nullable=False)
+    enrollment_number: Mapped[str | None] = mapped_column(String(32), unique=True)
     division: Mapped[str] = mapped_column(String(16), nullable=False)
     enrolled_on: Mapped[date | None] = mapped_column(Date)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", server_default="active")
+    guardian_name: Mapped[str | None] = mapped_column(String(160))
+    guardian_whatsapp_number: Mapped[str | None] = mapped_column(String(16))
+    guardian_country_code: Mapped[str | None] = mapped_column(String(4))
+    guardian_whatsapp_consent: Mapped[bool] = mapped_column(
+        nullable=False, default=False, server_default="0"
+    )
+    guardian_notifications_enabled: Mapped[bool] = mapped_column(
+        nullable=False, default=False, server_default="0"
+    )
 
     user: Mapped["User"] = relationship(back_populates="student_profile")
     department: Mapped["Department"] = relationship()
@@ -262,6 +271,10 @@ class ClassSession(TimestampMixin, db.Model):
             name="uq_class_session_occurrence",
         ),
         CheckConstraint("ends_at > starts_at", name="ck_class_session_time_range"),
+        CheckConstraint(
+            "status IN ('open', 'finalized', 'cancelled')",
+            name="ck_class_session_status",
+        ),
         Index("ix_class_sessions_date_subject", "session_date", "subject_id"),
     )
 
@@ -280,6 +293,15 @@ class ClassSession(TimestampMixin, db.Model):
     ends_at: Mapped[datetime] = mapped_column(Time, nullable=False)
     section: Mapped[str] = mapped_column(String(16), nullable=False)
     title: Mapped[str | None] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open", server_default="open")
+    finalized_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    finalized_at: Mapped[datetime | None] = mapped_column(DateTime)
+    cancelled_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime)
 
     subject: Mapped["Subject"] = relationship(back_populates="class_sessions")
     attendance_records: Mapped[list["AttendanceRecord"]] = relationship(
@@ -356,6 +378,76 @@ class AttendanceRecord(TimestampMixin, db.Model):
     class_session: Mapped["ClassSession"] = relationship(back_populates="attendance_records")
     student: Mapped["Student"] = relationship(back_populates="attendance_records")
     device: Mapped["IoTDevice | None"] = relationship(back_populates="attendance_records")
+
+
+class StudentLeave(TimestampMixin, db.Model):
+    __tablename__ = "student_leaves"
+    __table_args__ = mysql_table_args(
+        CheckConstraint("ends_on >= starts_on", name="ck_student_leave_date_range"),
+        CheckConstraint(
+            "status IN ('pending', 'approved', 'rejected', 'cancelled')",
+            name="ck_student_leave_status",
+        ),
+        Index(
+            "ix_student_leaves_student_status_dates",
+            "student_id",
+            "status",
+            "starts_on",
+            "ends_on",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    student_id: Mapped[int] = mapped_column(
+        ForeignKey("students.id", ondelete="RESTRICT"), nullable=False
+    )
+    starts_on: Mapped[date] = mapped_column(Date, nullable=False)
+    ends_on: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
+    approved_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    student: Mapped["Student"] = relationship()
+    approved_by: Mapped["User | None"] = relationship()
+
+
+class WhatsAppNotificationLog(TimestampMixin, db.Model):
+    __tablename__ = "whatsapp_notification_logs"
+    __table_args__ = mysql_table_args(
+        UniqueConstraint("attendance_id", name="uq_whatsapp_attendance"),
+        UniqueConstraint("whatsapp_message_id", name="uq_whatsapp_message_id"),
+        CheckConstraint(
+            "status IN ('pending', 'processing', 'sent', 'delivered', 'read', "
+            "'failed', 'skipped', 'mocked')",
+            name="ck_whatsapp_notification_status",
+        ),
+        CheckConstraint("attempt_count >= 0", name="ck_whatsapp_attempt_count"),
+        Index("ix_whatsapp_status_retry", "status", "next_attempt_at"),
+        Index("ix_whatsapp_created", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    student_id: Mapped[int] = mapped_column(
+        ForeignKey("students.id", ondelete="RESTRICT"), nullable=False
+    )
+    attendance_id: Mapped[int] = mapped_column(
+        ForeignKey("attendance_records.id", ondelete="RESTRICT"), nullable=False
+    )
+    guardian_number: Mapped[str | None] = mapped_column(String(16))
+    template_name: Mapped[str | None] = mapped_column(String(128))
+    whatsapp_message_id: Mapped[str | None] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
+    error_message: Mapped[str | None] = mapped_column(String(512))
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime)
+    processing_started_at: Mapped[datetime | None] = mapped_column(DateTime)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    student: Mapped["Student"] = relationship()
+    attendance: Mapped["AttendanceRecord"] = relationship()
 
 
 class FingerprintMapping(TimestampMixin, db.Model):
@@ -542,3 +634,47 @@ class EmailVerificationCode(db.Model):
         Integer, nullable=False, default=0, server_default="0"
     )
     sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class StudentEnrollmentRegistry(db.Model):
+    __tablename__ = "student_enrollment_registry"
+    __table_args__ = mysql_table_args(
+        Index("ix_enrollment_registry_department_active", "department_id", "is_active")
+    )
+
+    enrollment_number: Mapped[str] = mapped_column(String(32), primary_key=True)
+    full_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    department_id: Mapped[int] = mapped_column(
+        ForeignKey("departments.id", ondelete="RESTRICT"), nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(nullable=False, default=True, server_default="1")
+    student_id: Mapped[int | None] = mapped_column(
+        ForeignKey("students.id", ondelete="RESTRICT"), unique=True
+    )
+
+    department: Mapped["Department"] = relationship()
+    student: Mapped["Student | None"] = relationship()
+
+
+class PendingStudentRegistration(db.Model):
+    __tablename__ = "pending_student_registrations"
+    __table_args__ = mysql_table_args(
+        CheckConstraint(
+            "attempt_count BETWEEN 0 AND 5",
+            name="ck_pending_student_registration_attempt_count",
+        ),
+        Index("ix_pending_student_registration_expiry", "expires_at"),
+    )
+
+    enrollment_number: Mapped[str] = mapped_column(
+        ForeignKey("student_enrollment_registry.enrollment_number", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    email: Mapped[str] = mapped_column(String(254), nullable=False, unique=True)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    enrollment: Mapped["StudentEnrollmentRegistry"] = relationship()

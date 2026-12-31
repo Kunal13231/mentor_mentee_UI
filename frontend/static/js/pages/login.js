@@ -27,7 +27,7 @@ form.addEventListener("submit", async (e) => {
   setBusy(button, true, "Signing in");
   try {
     const data = await api.post(endpoints.login, {
-      email: form.email.value, password: password.value,
+      identifier: form.identifier.value, password: password.value,
     });
     session.save(data.access_token, data.role, form.remember.checked);
     window.location.assign(data.redirect);

@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Guardian WhatsApp{% endblock %}
+{% block heading %}Guardian WhatsApp{% endblock %}
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/role-pages.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/guardian-notifications.css') }}">
+{% endblock %}
+{% block content %}
+<main class="content role-dashboard guardian-page">
+  <section class="role-hero">
+    <div>
+      <span class="welcome-tag">GUARDIAN COMMUNICATION</span>
+      <h2>Attendance alerts, with consent.</h2>
+      <p>Manage guardian contacts and review WhatsApp notification results.</p>
+    </div>
+    <span class="hero-symbol"><i class="fa-brands fa-whatsapp" aria-hidden="true"></i></span>
+  </section>
+  <div class="demo-note" id="guardian-mode-note" role="status">
+    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+    <span>Notification mode is being checked. Mock mode never sends a real WhatsApp message.</span>
+  </div>
+  <section class="workspace-metrics guardian-metrics" id="guardian-metrics" aria-label="Notification totals"></section>
+
+  <section class="workspace-panel">
+    <div class="workspace-heading">
+      <div><h2>Notification history</h2><p>Search, filter and retry failed messages after correcting their cause.</p></div>
+    </div>
+    <div class="workspace-toolbar guardian-toolbar">
+      <label class="workspace-search"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><span class="visually-hidden">Search notification history</span><input id="notification-search" type="search" placeholder="Student name or roll number"></label>
+      <label class="workspace-filter"><span>Status</span><select id="notification-status" class="form-select form-select-sm"><option value="">All statuses</option><option value="pending">Pending</option><option value="processing">Processing</option><option value="sent">Sent</option><option value="delivered">Delivered</option><option value="read">Read</option><option value="failed">Failed</option><option value="skipped">Skipped</option><option value="mocked">Mocked · not sent</option></select></label>
+      <label class="guardian-date-filter"><span>From</span><input id="notification-date-from" class="form-control form-control-sm" type="date"></label>
+      <label class="guardian-date-filter"><span>To</span><input id="notification-date-to" class="form-control form-control-sm" type="date"></label>
+      <span class="workspace-result-count" id="notification-count" aria-live="polite"></span>
+    </div>
+    <div class="table-responsive workspace-table-wrap">
+      <table class="workspace-table">
+        <thead><tr><th scope="col">Student</th><th scope="col">Guardian number</th><th scope="col">Attendance date</th><th scope="col">Status</th><th scope="col">Message timestamp</th><th scope="col">Action</th></tr></thead>
+        <tbody id="notification-rows"></tbody>
+      </table>
+    </div>
+    <div class="guardian-empty d-none" id="notification-empty" role="status">No notifications match these filters.</div>
+    <div class="guardian-pagination"><button class="btn btn-outline-secondary btn-sm" id="notification-previous" type="button">Previous</button><span id="notification-page" aria-live="polite"></span><button class="btn btn-outline-secondary btn-sm" id="notification-next" type="button">Next</button></div>
+  </section>
+
+  <section class="workspace-panel">
+    <div class="workspace-heading">
+      <div><h2>Student guardian contacts</h2><p>Only administrators can view or update these contact details. Numbers are masked in this list.</p></div>
+    </div>
+    <div class="workspace-toolbar">
+      <label class="workspace-search"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><span class="visually-hidden">Search guardian contacts</span><input id="guardian-search" type="search" placeholder="Student name or roll number"></label>
+      <span class="workspace-result-count" id="guardian-count" aria-live="polite"></span>
+    </div>
+    <div class="table-responsive workspace-table-wrap">
+      <table class="workspace-table">
+        <thead><tr><th scope="col">Student</th><th scope="col">Guardian</th><th scope="col">WhatsApp number</th><th scope="col">Consent</th><th scope="col">Notifications</th><th scope="col">Action</th></tr></thead>
+        <tbody id="guardian-rows"></tbody>
+      </table>
+    </div>
+    <div class="guardian-empty d-none" id="guardian-empty" role="status">No student contacts match this search.</div>
+    <div class="guardian-pagination"><button class="btn btn-outline-secondary btn-sm" id="guardian-previous" type="button">Previous</button><span id="guardian-page" aria-live="polite"></span><button class="btn btn-outline-secondary btn-sm" id="guardian-next" type="button">Next</button></div>
+  </section>
+
+  <footer class="role-footer"><span>© 2026 Mentor Mentee Management System</span><span>Admin · Guardian notifications</span></footer>
+</main>
+<dialog class="workspace-dialog guardian-dialog" id="guardian-dialog" aria-labelledby="guardian-dialog-title">
+  <form method="dialog" class="dialog-close-row"><button type="submit" class="dialog-close" aria-label="Close dialog"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></form>
+  <div class="dialog-heading"><span class="dialog-icon"><i class="fa-solid fa-user-shield" aria-hidden="true"></i></span><div><h2 id="guardian-dialog-title">Update guardian details</h2><p id="guardian-dialog-student"></p></div></div>
+  <div id="guardian-dialog-message" class="d-none" role="alert"></div>
+  <form id="guardian-form" class="workspace-form">
+    <label>Guardian name<input class="form-control" name="guardian_name" maxlength="160"></label>
+    <label>Country calling code<input class="form-control" name="guardian_country_code" inputmode="tel" placeholder="+91" maxlength="4"></label>
+    <label>WhatsApp number<input class="form-control" name="guardian_whatsapp_number" type="tel" inputmode="tel" maxlength="32"><span>Enter a national number; the saved number is normalized to international E.164 format.</span></label>
+    <label class="form-check"><input class="form-check-input" name="guardian_whatsapp_consent" type="checkbox"><span class="form-check-label">Guardian consent recorded</span></label>
+    <label class="form-check"><input class="form-check-input" name="guardian_notifications_enabled" type="checkbox"><span class="form-check-label">Enable WhatsApp notifications</span></label>
+    <div class="dialog-form-actions"><button class="btn btn-outline-secondary btn-sm" type="button" id="guardian-dialog-cancel">Cancel</button><button class="btn btn-primary btn-sm" id="guardian-save" type="submit">Save guardian details</button></div>
+  </form>
+</dialog>
+{% endblock %}
+{% block scripts %}<script type="module" src="{{ url_for('static', filename='js/pages/guardian-notifications.js') }}"></script>{% endblock %}

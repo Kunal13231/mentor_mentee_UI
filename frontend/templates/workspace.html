@@ -31,6 +31,18 @@
     <div id="workspace-dialog-message" class="d-none" role="alert"></div>
     <form id="workspace-form" class="workspace-form"></form>
   </dialog>
+  {% if role == "admin" and page == "users" %}
+  <dialog class="workspace-dialog" id="admin-password-dialog" aria-labelledby="admin-password-title">
+    <form method="dialog" class="dialog-close-row"><button type="submit" class="dialog-close" aria-label="Close dialog"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></form>
+    <div class="dialog-heading"><span class="dialog-icon"><i class="fa-solid fa-key" aria-hidden="true"></i></span><div><h2 id="admin-password-title">Change account password</h2><p id="admin-password-user"></p></div></div>
+    <div id="admin-password-message" class="d-none" role="alert"></div>
+    <form id="admin-password-form" class="workspace-form">
+      <label>New password<input class="form-control" name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+      <label>Confirm new password<input class="form-control" name="confirm_password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+      <div class="dialog-form-actions"><button class="btn btn-outline-secondary btn-sm" type="button" id="admin-password-cancel">Cancel</button><button class="btn btn-primary btn-sm" id="admin-password-submit" type="submit">Update password</button></div>
+    </form>
+  </dialog>
+  {% endif %}
 </main>
 {% endblock %}
 {% block scripts %}

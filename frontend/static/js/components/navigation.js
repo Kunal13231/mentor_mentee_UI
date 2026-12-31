@@ -29,6 +29,7 @@ const NAV = {
     ["Dashboard", "/admin/dashboard", "fa-gauge"], ["Users", "/admin/users", "fa-users-gear"], ["Students", "/admin/students", "fa-users"],
     ["Mentors", "/admin/mentors", "fa-user-group"], ["Staff", "/admin/staff", "fa-user-tie"],
     ["Devices", "/admin/devices", "fa-fingerprint"], ["System Settings", "/admin/settings", "fa-gear"], ["Audit Logs", "/admin/audit", "fa-clipboard-list"],
+    ["Guardian WhatsApp", "/admin/guardian-notifications", "fa-comment-sms"],
     ["Security", "/admin/security", "fa-key"],
   ],
 };
